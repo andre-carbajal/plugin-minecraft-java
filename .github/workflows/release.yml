@@ -1,0 +1,140 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Semantic version without leading v (e.g. 1.0.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run tests
+        run: go test -count=1 ./...
+
+      - name: Run vet
+        run: go vet ./...
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            version="${{ inputs.version }}"
+            tag="v${version#v}"
+          else
+            tag="${GITHUB_REF_NAME}"
+            version="${tag#v}"
+          fi
+          identifier='(0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)'
+          version_pattern="^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-${identifier}(\.${identifier})*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$"
+          if [[ ! "$version" =~ $version_pattern ]]; then
+            printf 'Version must be a semantic version: %s\n' "$version" >&2
+            exit 2
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Build release packages
+        shell: bash
+        env:
+          PLUGIN_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          id="minecraft-java"
+          version="$PLUGIN_VERSION"
+          out="$PWD/dist"
+          mkdir -p "$out"
+          stage="$(mktemp -d)"
+          trap 'rm -rf "$stage"' EXIT
+
+          go run ./cmd/minecraft-java --manifest > "$stage/$id.json"
+          go run ./cmd/minecraft-java --write-ui "$stage/ui-$id"
+          go run ./cmd/minecraft-java --write-assets "$stage/assets-$id"
+
+          targets="linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64"
+          for target in $targets; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            dir="$stage/$id-$os-$arch"
+            mkdir -p "$dir"
+            binary="$id"
+            [[ "$os" == windows ]] && binary="$binary.exe"
+
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build \
+              -trimpath \
+              -ldflags "-s -w -X github.com/andre-carbajal/plugin-minecraft-java/internal/java.PluginVersion=$version" \
+              -o "$dir/$binary" \
+              ./cmd/minecraft-java
+
+            python3 - "$stage/$id.json" "$dir/manifest.json" "$version" "$binary" "$os" "$arch" <<'PYTHON'
+          import json, sys
+          src, dst, version, entry, osname, arch = sys.argv[1:]
+          m = json.load(open(src))
+          m['version'] = version
+          m['entryPoint'] = entry
+          m['platforms'] = [p for p in m['platforms'] if p['os'] == osname and p['arch'] == arch]
+          if not m['platforms']:
+              raise SystemExit('No declared platform for target')
+          with open(dst, 'w') as f:
+              json.dump(m, f, indent=2)
+              f.write('\n')
+          PYTHON
+
+            cp "$stage/ui-$id/create.html" "$dir/create.html"
+            cp -R "$stage/assets-$id/assets" "$dir/assets"
+
+            archive="$out/${id}_${version}_${os}_${arch}.zip"
+            python3 - "$dir" "$archive" <<'PYTHON'
+          import hashlib, pathlib, sys, zipfile
+          root = pathlib.Path(sys.argv[1])
+          archive = pathlib.Path(sys.argv[2])
+          with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as z:
+              for file in sorted(root.rglob('*')):
+                  if file.is_file():
+                      z.write(file, file.relative_to(root).as_posix())
+          archive.with_name(archive.name + '.sha256').write_text(
+              hashlib.sha256(archive.read_bytes()).hexdigest() + '\n'
+          )
+          PYTHON
+            printf 'Built %s\n' "$archive"
+          done
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            dist/*.zip
+            dist/*.zip.sha256

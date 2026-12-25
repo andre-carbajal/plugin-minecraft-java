@@ -1,0 +1,17 @@
+# Binaries and build outputs
+/minecraft-java
+/minecraft-java.exe
+/dist/
+*.exe
+*.zip
+*.sha256
+
+# Test artifacts
+*.test
+*.out
+coverage.txt
+
+# OS / Editor
+.DS_Store
+.idea/
+.vscode/
