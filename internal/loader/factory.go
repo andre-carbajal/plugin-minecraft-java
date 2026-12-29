@@ -13,6 +13,7 @@ var loaderFactories = map[string]loaderFactory{
 	"fabric":   func() ServerLoader { return NewFabricLoader() },
 	"forge":    func() ServerLoader { return NewForgeLoader() },
 	"neoforge": func() ServerLoader { return NewNeoForgeLoader() },
+	"calcite":  func() ServerLoader { return NewCalciteLoader() },
 }
 
 func RegisterLoaderForTest(loaderType string, factory loaderFactory) func() {
@@ -52,7 +53,7 @@ func GetLoaderMetadata(loaderType string, options LoaderOptions) (*LoaderMetadat
 }
 
 func GetAvailableLoaders() []string {
-	return []string{"vanilla", "paper", "fabric", "forge", "neoforge"}
+	return []string{"vanilla", "paper", "fabric", "forge", "neoforge", "calcite"}
 }
 
 // GetLoaderContext binds provider HTTP and installer cancellation to one operation.
@@ -71,6 +72,8 @@ func GetLoaderContext(ctx context.Context, loaderType string) (ServerLoader, err
 	case *ForgeLoader:
 		v.Context = ctx
 	case *NeoForgeLoader:
+		v.Context = ctx
+	case *CalciteLoader:
 		v.Context = ctx
 	}
 	return l, nil

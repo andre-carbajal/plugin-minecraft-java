@@ -281,6 +281,7 @@ func TestExecutionPlanMapsAllJavaLoaders(t *testing.T) {
 	for _, loaderID := range loader.GetAvailableLoaders() {
 		t.Run(loaderID, func(t *testing.T) {
 			dir := t.TempDir()
+			wantExecutable := javaPath
 			wantArgs := []string{"-Xmx3072M", "-Xms512M"}
 			switch loaderID {
 			case "forge", "neoforge":
@@ -292,6 +293,13 @@ func TestExecutionPlanMapsAllJavaLoaders(t *testing.T) {
 					t.Fatal(err)
 				}
 				wantArgs = append(wantArgs, "@"+argsFile, "nogui")
+			case "calcite":
+				calciteExe := filepath.Join(dir, "calcite")
+				if err := os.WriteFile(calciteExe, []byte("fixture"), 0700); err != nil {
+					t.Fatal(err)
+				}
+				wantExecutable = calciteExe
+				wantArgs = []string{"--nogui"}
 			default:
 				if err := os.WriteFile(filepath.Join(dir, "server.jar"), []byte("fixture"), 0600); err != nil {
 					t.Fatal(err)
@@ -320,8 +328,8 @@ func TestExecutionPlanMapsAllJavaLoaders(t *testing.T) {
 				t.Fatal(err)
 			}
 			plan, ok := value.(sdk.ExecutionPlan)
-			if !ok || plan.Executable != javaPath || plan.Directory != dir || !equalStrings(plan.Args, wantArgs) {
-				t.Fatalf("%s plan = %#v, want executable %q and args %#v", loaderID, value, javaPath, wantArgs)
+			if !ok || plan.Executable != wantExecutable || plan.Directory != dir || !equalStrings(plan.Args, wantArgs) {
+				t.Fatalf("%s plan = %#v, want executable %q and args %#v", loaderID, value, wantExecutable, wantArgs)
 			}
 			if len(plan.Endpoints) != 1 || plan.Endpoints[0].Protocol != "tcp" || plan.Endpoints[0].Port != port || plan.Stop.Command != "stop" || plan.Stop.TimeoutSeconds != 30 || plan.ReadyPattern != `Done \(` {
 				t.Fatalf("%s lifecycle plan = %#v", loaderID, plan)
@@ -591,5 +599,68 @@ func TestTunnelDescribeReturnsPlayitHint(t *testing.T) {
 	}
 	if desc.ProviderHints["playit.tunnelType"] != "minecraft-java" {
 		t.Fatalf("expected playit.tunnelType=minecraft-java, got %#v", desc.ProviderHints)
+	}
+}
+
+type stagedCalciteLoader struct{}
+
+func (l *stagedCalciteLoader) Load(_ loader.LoaderOptions, dir string, _ chan<- domain.ProgressEvent) (string, error) {
+	name := "calcite"
+	if runtime.GOOS == "windows" {
+		name = "calcite.exe"
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), []byte("native-bin"), 0o755); err != nil {
+		return "", err
+	}
+	return "26.4.1", nil
+}
+
+func (*stagedCalciteLoader) GetSupportedVersions(loader.LoaderOptions) ([]string, error) {
+	return []string{"26.4.1"}, nil
+}
+
+func (*stagedCalciteLoader) GetMetadata(loader.LoaderOptions) (*loader.LoaderMetadata, error) {
+	return &loader.LoaderMetadata{LatestVersion: "26.4.1", MinecraftVersions: []string{"26.4.1"}, BuildVersions: []string{"v1.0.2"}}, nil
+}
+
+func TestCalciteProvisionInstallSkipsJavaAndPreconfiguresProperties(t *testing.T) {
+	restore := loader.RegisterLoaderForTest("calcite", func() loader.ServerLoader { return &stagedCalciteLoader{} })
+	defer restore()
+
+	dir := filepath.Join(t.TempDir(), "calcite-server")
+	_, err := invoke(t, "provision.install", sdk.ServerContext{
+		Directory:     dir,
+		Version:       "26.4.1",
+		Port:          25565,
+		Configuration: map[string]any{"loader": "calcite", "version": "26.4.1"},
+		Consent:       []sdk.ConsentReceipt{{ID: "minecraft-eula", Version: "current", UserID: "fixture-user", AcceptedAt: "2026-12-29T00:00:00Z"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	calciteProps, err := os.ReadFile(filepath.Join(dir, "calcite.properties"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(calciteProps)
+	for _, want := range []string{"hot-restart=false", "crash-guard=false", "auto-update=off"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("calcite.properties missing %q: %s", want, text)
+		}
+	}
+
+	planVal, err := invoke(t, "execution.plan", sdk.ServerContext{
+		Directory:     dir,
+		Version:       "26.4.1",
+		Port:          25565,
+		Configuration: map[string]any{"loader": "calcite", "version": "26.4.1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := planVal.(sdk.ExecutionPlan)
+	if len(plan.Args) != 1 || plan.Args[0] != "--nogui" {
+		t.Fatalf("unexpected calcite execution plan: %#v", plan)
 	}
 }

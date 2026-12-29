@@ -4,7 +4,7 @@ Official Minecraft: Java Edition game plugin for [NaviServer](https://github.com
 
 ## Features
 
-- **Loaders**: Vanilla, Paper, Fabric, Forge, and NeoForge provisioning and version updates.
+- **Loaders**: Vanilla, Paper, Fabric, Forge, NeoForge, and Calcite provisioning and version updates.
 - **Managed JVM**: Automatic Adoptium Temurin JRE resolution and installation per Minecraft version.
 - **Add-ons**: Modrinth and CurseForge search, dependency preview, installation, updates, and disable/delete management.
 - **Server Settings & Backups**: `server.properties` management, online backup hooks (`save-off`/`save-all flush`/`save-on`), and restore preparation.
