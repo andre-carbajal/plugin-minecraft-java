@@ -258,6 +258,10 @@ func Handle(ctx context.Context, method string, raw json.RawMessage) (any, error
 		return handleAddons(ctx, method, c, cfg, raw)
 	}
 	switch method {
+	case "server.capabilities":
+		caps := Manifest().Types[0].Capabilities
+		caps.Addons = addons.SupportsLoader(cfg.Loader)
+		return map[string]any{"capabilities": caps}, nil
 	case sdk.MethodTunnelDescribe:
 		return sdk.TunnelDescriptor{
 			Supported:     true,

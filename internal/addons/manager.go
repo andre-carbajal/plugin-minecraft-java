@@ -880,6 +880,12 @@ func (m *Manager) resolveServerAddonContextWithOptions(serverID string, createAd
 	return srv, root, addonType, addonDir, loaders, nil
 }
 
+// SupportsLoader reports whether addon management supports the given server loader.
+func SupportsLoader(loader string) bool {
+	_, _, _, ok := addonScopeForLoader(strings.ToLower(strings.TrimSpace(loader)))
+	return ok
+}
+
 func addonScopeForLoader(loader string) (AddonType, string, []string, bool) {
 	switch loader {
 	case "paper":

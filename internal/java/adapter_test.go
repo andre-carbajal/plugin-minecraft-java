@@ -664,3 +664,37 @@ func TestCalciteProvisionInstallSkipsJavaAndPreconfiguresProperties(t *testing.T
 		t.Fatalf("unexpected calcite execution plan: %#v", plan)
 	}
 }
+
+func TestServerCapabilitiesReflectsAddonSupportPerLoader(t *testing.T) {
+	for _, tc := range []struct {
+		loader     string
+		wantAddons bool
+	}{
+		{loader: "vanilla", wantAddons: false},
+		{loader: "calcite", wantAddons: false},
+		{loader: "paper", wantAddons: true},
+		{loader: "fabric", wantAddons: true},
+		{loader: "forge", wantAddons: true},
+		{loader: "neoforge", wantAddons: true},
+	} {
+		t.Run(tc.loader, func(t *testing.T) {
+			val, err := invoke(t, "server.capabilities", sdk.ServerContext{
+				Configuration: map[string]any{"loader": tc.loader},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, ok := val.(map[string]any)
+			if !ok {
+				t.Fatalf("unexpected response type %T", val)
+			}
+			caps, ok := res["capabilities"].(sdk.Capabilities)
+			if !ok {
+				t.Fatalf("missing capabilities in response: %#v", res)
+			}
+			if caps.Addons != tc.wantAddons {
+				t.Fatalf("loader %s addons = %v, want %v", tc.loader, caps.Addons, tc.wantAddons)
+			}
+		})
+	}
+}
