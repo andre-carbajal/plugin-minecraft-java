@@ -2,8 +2,9 @@ package iconassets
 
 import (
 	"embed"
-	"os"
 	"path/filepath"
+
+	sdk "github.com/andre-carbajal/naviserver-plugin-sdk"
 )
 
 const Java = "minecraft-java.png"
@@ -22,25 +23,5 @@ func JavaLoaderResourcePaths() []string {
 var files embed.FS
 
 func WriteJava(directory string) error {
-	if err := writeAsset(directory, Java, filepath.Join("assets", Java)); err != nil {
-		return err
-	}
-	for _, name := range JavaLoaders {
-		if err := writeAsset(directory, "loaders/"+name, filepath.Join("assets", "loaders", name)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func writeAsset(directory, embedPath, relTarget string) error {
-	data, err := files.ReadFile(embedPath)
-	if err != nil {
-		return err
-	}
-	target := filepath.Join(directory, relTarget)
-	if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
-		return err
-	}
-	return os.WriteFile(target, data, 0644)
+	return sdk.WriteEmbeddedFS(files, filepath.Join(directory, "assets"))
 }

@@ -17,10 +17,6 @@ const (
 
 var errCurseForgeKeyMissing = errors.New("CurseForge API key is not configured in Minecraft Java plugin settings")
 
-func IsCurseForgeKeyMissing(err error) bool {
-	return errors.Is(err, errCurseForgeKeyMissing)
-}
-
 type AddonSource string
 
 type AddonStatus string

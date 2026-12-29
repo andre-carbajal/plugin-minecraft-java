@@ -5,13 +5,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	sdk "github.com/andre-carbajal/naviserver-plugin-sdk"
 	"github.com/andre-carbajal/go-mcstatus"
-	"io"
+	sdk "github.com/andre-carbajal/naviserver-plugin-sdk"
 	"github.com/andre-carbajal/plugin-minecraft-java/internal/addons"
 	"github.com/andre-carbajal/plugin-minecraft-java/internal/domain"
 	"github.com/andre-carbajal/plugin-minecraft-java/internal/loader"
 	"github.com/andre-carbajal/plugin-minecraft-java/internal/server"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -115,7 +115,7 @@ func TestProvisionInstallStagesAcceptedEULAAndPropagatesWriteFailure(t *testing.
 			defer restore()
 			dir := filepath.Join(t.TempDir(), "server")
 			_, err := invoke(t, "provision.install", sdk.ServerContext{
-				Directory: dir, RuntimesPath: runtimes, Version: "1.21.5", JavaVersion: 21,
+				Directory: dir, RuntimesPath: runtimes, Version: "1.21.5", Configuration: map[string]any{"javaVersion": 21},
 				Consent: []sdk.ConsentReceipt{{ID: "minecraft-eula", Version: "current", UserID: "fixture-user", AcceptedAt: "2026-11-02T00:00:00Z"}},
 			})
 			if tc.wantError {
@@ -155,7 +155,7 @@ func TestProvisionUpdatePreservesAcceptedOrRevokedEULA(t *testing.T) {
 				}
 			}
 			_, err := invoke(t, "provision.update", sdk.ServerContext{
-				Directory: dir, RuntimesPath: runtimes, Version: "1.21.5", JavaVersion: 21,
+				Directory: dir, RuntimesPath: runtimes, Version: "1.21.5", Configuration: map[string]any{"javaVersion": 21},
 				Consent: []sdk.ConsentReceipt{{ID: "minecraft-eula", Version: "current", UserID: "fixture-user", AcceptedAt: "2026-11-02T00:00:00Z"}},
 			})
 			if err != nil {
@@ -172,7 +172,7 @@ func TestImportPreservesFiles(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "server.jar"), []byte("fixture"), 0600)
 	os.WriteFile(filepath.Join(dir, "eula.txt"), []byte("eula=false\n"), 0600)
-	if _, e := invoke(t, "provision.import", sdk.ServerContext{Directory: dir, Loader: "vanilla"}); e != nil {
+	if _, e := invoke(t, "provision.import", sdk.ServerContext{Directory: dir, Configuration: map[string]any{"loader": "vanilla"}}); e != nil {
 		t.Fatal(e)
 	}
 	b, _ := os.ReadFile(filepath.Join(dir, "eula.txt"))
@@ -181,7 +181,12 @@ func TestImportPreservesFiles(t *testing.T) {
 	}
 }
 func TestConfigurationValidation(t *testing.T) {
-	for _, c := range []sdk.ServerContext{{Port: 70000}, {RAM: 100}, {Loader: "missing"}, {JavaVersion: 13}} {
+	for _, c := range []sdk.ServerContext{
+		{Port: 70000},
+		{Configuration: map[string]any{"ram": 100}},
+		{Configuration: map[string]any{"loader": "missing"}},
+		{Configuration: map[string]any{"javaVersion": 13}},
+	} {
 		if _, e := invoke(t, "configuration.validate", c); e == nil {
 			t.Fatal(c)
 		}
@@ -230,7 +235,7 @@ func TestAddonOperationsRespectStoppedState(t *testing.T) {
 	dir := t.TempDir()
 	os.MkdirAll(filepath.Join(dir, "plugins"), 0700)
 	os.WriteFile(filepath.Join(dir, "plugins", "fixture.jar"), []byte("fixture"), 0600)
-	p := map[string]any{"serverId": "fixture", "directory": dir, "loader": "paper", "status": "RUNNING", "addonId": "fixture"}
+	p := map[string]any{"serverId": "fixture", "directory": dir, "configuration": map[string]any{"loader": "paper"}, "status": "RUNNING", "addonId": "fixture"}
 	b, _ := json.Marshal(p)
 	if _, e := Handle(context.Background(), "addons.delete", b); e == nil {
 		t.Fatal("running mutation allowed")
@@ -251,7 +256,7 @@ func TestAddonOperationsRespectStoppedState(t *testing.T) {
 	}
 }
 func TestEmptyAddonList(t *testing.T) {
-	v, e := invoke(t, "addons.list", sdk.ServerContext{ServerID: "fixture", Directory: t.TempDir(), Loader: "fabric"})
+	v, e := invoke(t, "addons.list", sdk.ServerContext{ServerID: "fixture", Directory: t.TempDir(), Configuration: map[string]any{"loader": "fabric"}})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -300,10 +305,7 @@ func TestExecutionPlanMapsAllJavaLoaders(t *testing.T) {
 			ctx := sdk.ServerContext{
 				Directory:    dir,
 				RuntimesPath: runtimes,
-				Loader:       loaderID,
 				Version:      "1.21.5",
-				JavaVersion:  21,
-				RAM:          3072,
 				Port:         port,
 				Configuration: map[string]any{
 					"loader":      loaderID,
@@ -450,9 +452,9 @@ func TestProviderMetadataAndVersionsUseExistingLoaderContract(t *testing.T) {
 			defer restore()
 
 			ctx := sdk.ServerContext{
-				Loader:  loaderID,
 				Version: "1.21.5",
 				Configuration: map[string]any{
+					"loader":           loaderID,
 					"includeSnapshots": true,
 					"includeUnstable":  true,
 					"buildVersion":     "paper-build",
@@ -486,7 +488,7 @@ func assertProviderOptions(t *testing.T, options loader.LoaderOptions, loaderID 
 func TestSettingsRPCOnlineModeParity(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "server.properties"), []byte("unknown=keep\n"), 0600)
-	c := sdk.ServerContext{ServerID: "fixture", Directory: dir, Configuration: map[string]any{"name": "Existing"}, RAM: 2048, Loader: "vanilla", Version: "1.21.1"}
+	c := sdk.ServerContext{ServerID: "fixture", Directory: dir, Version: "1.21.1", Configuration: map[string]any{"name": "Existing", "ram": 2048, "loader": "vanilla"}}
 	v, e := invoke(t, "settings.get", c)
 	if e != nil {
 		t.Fatal(e)
@@ -516,7 +518,7 @@ func TestRestorePrepareKeepsArchivedRuntimeAndTargetPort(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "server.jar"), []byte("archived-runtime"), 0600)
 	os.WriteFile(filepath.Join(dir, "server.properties"), []byte("server-port=25565\nmotd=Archived\nunknown=keep\n"), 0600)
-	r := sdk.RestoreContext{Directory: dir, Status: "STOPPED", Version: "1.21.1", Loader: "vanilla", Port: 25570, Configuration: map[string]any{"port": float64(25565), "ram": float64(3072), "javaVersion": float64(21), "buildVersion": "archived-build"}, TargetConfiguration: map[string]any{"port": float64(25571), "ram": float64(8192)}}
+	r := sdk.RestoreContext{ServerContext: sdk.ServerContext{Directory: dir, Status: "STOPPED", Version: "1.21.1", Port: 25570, Configuration: map[string]any{"loader": "vanilla", "port": float64(25565), "ram": float64(3072), "javaVersion": float64(21), "buildVersion": "archived-build"}}, TargetConfiguration: map[string]any{"port": float64(25571), "ram": float64(8192)}}
 	b, _ := json.Marshal(r)
 	v, e := Handle(context.Background(), "restore.prepare", b)
 	if e != nil {
@@ -540,5 +542,54 @@ func TestRestorePrepareRejectsIncompleteJavaRuntime(t *testing.T) {
 	b, _ := json.Marshal(r)
 	if _, e := Handle(context.Background(), "restore.prepare", b); e == nil {
 		t.Fatal("missing archived runtime accepted")
+	}
+}
+
+func TestAddonManagerReusedAcrossStatusChangesAndNoLeak(t *testing.T) {
+	dir := t.TempDir()
+	baseCtx := sdk.ServerContext{
+		ServerID:      "cache-reuse-srv",
+		Directory:     dir,
+		Status:        "STOPPED",
+		Configuration: map[string]any{"loader": "fabric", "version": "1.21.4"},
+	}
+	cfg := parseJavaConfig(baseCtx)
+	mgr1 := getAddonManager(baseCtx, cfg, "key-1")
+
+	runningCtx := baseCtx
+	runningCtx.Status = "RUNNING"
+	mgr2 := getAddonManager(runningCtx, cfg, "key-2")
+	if mgr1 != mgr2 {
+		t.Fatal("expected addon manager instance to be reused across status/key updates for the same server")
+	}
+
+	addonManagersMu.Lock()
+	count := 0
+	for k := range addonManagers {
+		if k == "cache-reuse-srv" {
+			count++
+		}
+	}
+	delete(addonManagers, "cache-reuse-srv")
+	addonManagersMu.Unlock()
+	if count != 1 {
+		t.Fatalf("expected exactly 1 cached entry for server, got %d", count)
+	}
+}
+
+func TestTunnelDescribeReturnsPlayitHint(t *testing.T) {
+	res, err := invoke(t, sdk.MethodTunnelDescribe, sdk.ServerContext{Port: 25565})
+	if err != nil {
+		t.Fatalf("tunnel.describe failed: %v", err)
+	}
+	desc, ok := res.(sdk.TunnelDescriptor)
+	if !ok {
+		t.Fatalf("unexpected type %T", res)
+	}
+	if !desc.Supported || desc.Protocol != "tcp" || desc.LocalPort != 25565 {
+		t.Fatalf("unexpected descriptor: %#v", desc)
+	}
+	if desc.ProviderHints["playit.tunnelType"] != "minecraft-java" {
+		t.Fatalf("expected playit.tunnelType=minecraft-java, got %#v", desc.ProviderHints)
 	}
 }

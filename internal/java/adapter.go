@@ -12,13 +12,14 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 
-	sdk "github.com/andre-carbajal/naviserver-plugin-sdk"
 	"github.com/andre-carbajal/go-mcstatus"
+	sdk "github.com/andre-carbajal/naviserver-plugin-sdk"
+	"github.com/andre-carbajal/naviserver-plugin-sdk/properties"
 	"github.com/andre-carbajal/plugin-minecraft-java/internal/addons"
 	"github.com/andre-carbajal/plugin-minecraft-java/internal/domain"
 	"github.com/andre-carbajal/plugin-minecraft-java/internal/iconassets"
-	"github.com/andre-carbajal/plugin-minecraft-java/internal/shared"
 	"github.com/andre-carbajal/plugin-minecraft-java/internal/jvm"
 	"github.com/andre-carbajal/plugin-minecraft-java/internal/loader"
 	"github.com/andre-carbajal/plugin-minecraft-java/internal/runner/strategy"
@@ -39,7 +40,7 @@ func Manifest() sdk.Manifest {
 		Operations:          []sdk.OperationDescriptor{{Method: "create.options", Scope: "create", Permission: "admin"}},
 		Platforms:           []sdk.Platform{{OS: "linux", Arch: "amd64"}, {OS: "linux", Arch: "arm64"}, {OS: "windows", Arch: "amd64"}, {OS: "windows", Arch: "arm64"}, {OS: "darwin", Arch: "amd64"}, {OS: "darwin", Arch: "arm64"}},
 		Types: []sdk.ServerType{{
-			ID: ID, Name: "Minecraft Java", Capabilities: sdk.Capabilities{Console: true, Files: true, Backups: true, Players: true, Addons: true},
+			ID: ID, Name: "Minecraft Java", IconFile: "server-icon.png", Capabilities: sdk.Capabilities{Console: true, Files: true, Backups: true, Players: true, Addons: true, Tunnels: true},
 			PortAllocations: []sdk.PortAllocation{{Name: "game", Protocol: "tcp", ConfigKey: "port", Primary: true}},
 			Configuration:   sdk.Schema{Type: "object", Properties: map[string]sdk.Schema{"loader": {Type: "string", Default: "vanilla", Enum: []any{"vanilla", "paper", "fabric", "forge", "neoforge"}}, "version": {Type: "string"}, "port": {Type: "integer", Default: 25565}, "ram": {Type: "integer", Default: 2048}, "javaVersion": {Type: "integer"}, "customArgs": {Type: "string"}, "buildVersion": {Type: "string"}, "loaderVersion": {Type: "string"}, "installerVersion": {Type: "string"}, "includeSnapshots": {Type: "boolean"}, "includeUnstable": {Type: "boolean"}}},
 		}},
@@ -49,57 +50,54 @@ func ConsentRequirements() []sdk.ConsentRequirement {
 	return []sdk.ConsentRequirement{{ID: "minecraft-eula", Title: "Minecraft EULA", URL: "https://www.minecraft.net/en-us/eula", Version: "current"}}
 }
 func consent(c sdk.ServerContext) bool {
-	for _, r := range c.Consent {
-		if r.ID == "minecraft-eula" && r.Version == "current" && r.AcceptedAt != "" && r.UserID != "" {
-			return true
-		}
-	}
-	return false
+	return sdk.HasAllConsents(c.Consent, ConsentRequirements())
 }
 
 func reportProgress(ctx context.Context, c sdk.ServerContext, percent float64, message string) {
-	shared.ReportProgress(ctx, c, percent, message)
+	sdk.ReportServerProgress(ctx, c, percent, message)
 }
 
-func text(c sdk.ServerContext, k, def string) string {
-	if v, ok := c.Configuration[k].(string); ok && v != "" {
-		return v
-	}
-	return def
+type javaConfig struct {
+	Loader      string
+	Version     string
+	Port        int
+	RAM         int
+	JavaVersion int
+	CustomArgs  string
 }
-func number(c sdk.ServerContext, k string, def int) int {
-	if v, ok := c.Configuration[k].(float64); ok {
-		return int(v)
+
+func parseJavaConfig(c sdk.ServerContext) javaConfig {
+	cfg := javaConfig{
+		Loader:      sdk.ConfigString(c.Configuration, "loader", "vanilla"),
+		Version:     sdk.ConfigString(c.Configuration, "version", c.Version),
+		Port:        sdk.ConfigInt(c.Configuration, "port", c.Port),
+		RAM:         sdk.ConfigInt(c.Configuration, "ram", 2048),
+		JavaVersion: sdk.ConfigInt(c.Configuration, "javaVersion", 0),
+		CustomArgs:  sdk.ConfigString(c.Configuration, "customArgs", ""),
 	}
-	if v, ok := c.Configuration[k].(int); ok {
-		return v
+	if cfg.Port == 0 {
+		cfg.Port = 25565
 	}
-	return def
+	if cfg.RAM == 0 {
+		cfg.RAM = 2048
+	}
+	return cfg
 }
-func normalized(c sdk.ServerContext) sdk.ServerContext {
-	c.Loader = text(c, "loader", c.Loader)
-	if c.Loader == "" {
-		c.Loader = "vanilla"
+
+func options(c sdk.ServerContext, cfg javaConfig) loader.LoaderOptions {
+	snaps := sdk.ConfigBool(c.Configuration, "includeSnapshots", false)
+	unstable := sdk.ConfigBool(c.Configuration, "includeUnstable", false)
+	return loader.LoaderOptions{
+		MCVersion:        cfg.Version,
+		IncludeSnapshots: snaps,
+		IncludeUnstable:  unstable,
+		BuildVersion:     sdk.ConfigString(c.Configuration, "buildVersion", ""),
+		LoaderVersion:    sdk.ConfigString(c.Configuration, "loaderVersion", ""),
+		InstallerVersion: sdk.ConfigString(c.Configuration, "installerVersion", ""),
 	}
-	c.Version = text(c, "version", c.Version)
-	c.Port = number(c, "port", c.Port)
-	if c.Port == 0 {
-		c.Port = 25565
-	}
-	c.RAM = number(c, "ram", c.RAM)
-	if c.RAM == 0 {
-		c.RAM = 2048
-	}
-	c.JavaVersion = number(c, "javaVersion", c.JavaVersion)
-	c.CustomArgs = text(c, "customArgs", c.CustomArgs)
-	return c
 }
-func options(c sdk.ServerContext) loader.LoaderOptions {
-	snaps, _ := c.Configuration["includeSnapshots"].(bool)
-	unstable, _ := c.Configuration["includeUnstable"].(bool)
-	return loader.LoaderOptions{MCVersion: c.Version, IncludeSnapshots: snaps, IncludeUnstable: unstable, BuildVersion: text(c, "buildVersion", ""), LoaderVersion: text(c, "loaderVersion", ""), InstallerVersion: text(c, "installerVersion", "")}
-}
-func validate(c sdk.ServerContext) error {
+
+func validate(c sdk.ServerContext, cfg javaConfig) error {
 	for _, key := range []string{"port", "ram", "javaVersion"} {
 		if v, ok := c.Configuration[key]; ok {
 			switch n := v.(type) {
@@ -114,16 +112,16 @@ func validate(c sdk.ServerContext) error {
 		}
 	}
 
-	if c.Port < 1 || c.Port > 65535 {
+	if cfg.Port < 1 || cfg.Port > 65535 {
 		return errors.New("port must be between 1 and 65535")
 	}
-	if c.RAM < 512 {
+	if cfg.RAM < 512 {
 		return errors.New("RAM must be at least 512 MB")
 	}
-	if c.JavaVersion != 0 && !jvm.IsSupportedJavaVersion(c.JavaVersion) {
+	if cfg.JavaVersion != 0 && !jvm.IsSupportedJavaVersion(cfg.JavaVersion) {
 		return errors.New("unsupported Java version")
 	}
-	_, err := loader.GetLoader(c.Loader)
+	_, err := loader.GetLoader(cfg.Loader)
 	return err
 }
 func eula(dir string) bool {
@@ -158,13 +156,13 @@ func stageEULA(dir string, update bool) error {
 	return os.WriteFile(path, []byte("eula=false\n"), 0600)
 }
 
-func ensureJava(ctx context.Context, c sdk.ServerContext) (string, error) {
+func ensureJava(ctx context.Context, c sdk.ServerContext, cfg javaConfig) (string, error) {
 	if c.RuntimesPath == "" {
 		return "", errors.New("runtimesPath is required")
 	}
 	m := jvm.NewManager(c.RuntimesPath)
 	m.Context = ctx
-	return m.EnsureJava(jvm.ResolveJavaVersion(c.Version, c.JavaVersion))
+	return m.EnsureJava(jvm.ResolveJavaVersion(cfg.Version, cfg.JavaVersion))
 }
 func Handle(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 	if err := ctx.Err(); err != nil {
@@ -224,13 +222,24 @@ func Handle(ctx context.Context, method string, raw json.RawMessage) (any, error
 	if err := json.Unmarshal(raw, &c); err != nil {
 		return nil, err
 	}
-	c = normalized(c)
+	cfg := parseJavaConfig(c)
+	c.Version = cfg.Version
+	c.Port = cfg.Port
 	if strings.HasPrefix(method, "addons.") {
-		return handleAddons(ctx, method, c, raw)
+		return handleAddons(ctx, method, c, cfg, raw)
 	}
 	switch method {
+	case sdk.MethodTunnelDescribe:
+		return sdk.TunnelDescriptor{
+			Supported:     true,
+			Protocol:      "tcp",
+			LocalPort:     cfg.Port,
+			ProviderHints: map[string]string{"playit.tunnelType": "minecraft-java"},
+		}, nil
+	case sdk.MethodTunnelSync:
+		return sdk.TunnelSyncResult{Handled: false}, nil
 	case "settings.get":
-		return server.ReadAdapterSettings(&domain.Server{ID: c.ServerID, Name: text(c, "name", c.ServerID), RAM: c.RAM, CustomArgs: c.CustomArgs, Loader: c.Loader, Version: c.Version, JavaVersion: c.JavaVersion}, c.Directory)
+		return server.ReadAdapterSettings(&domain.Server{ID: c.ServerID, Name: sdk.ConfigString(c.Configuration, "name", c.ServerID), RAM: cfg.RAM, CustomArgs: cfg.CustomArgs, Loader: cfg.Loader, Version: cfg.Version, JavaVersion: cfg.JavaVersion}, c.Directory)
 	case "settings.apply":
 		if c.Status != "STOPPED" {
 			return nil, errors.New("server must be stopped to update settings")
@@ -243,58 +252,64 @@ func Handle(ctx context.Context, method string, raw json.RawMessage) (any, error
 		}
 		return nil, server.ApplyAdapterSettings(c.Directory, params.Request)
 	case "configuration.apply":
-		if err := applyProperties(c); err != nil {
+		if err := applyProperties(c, cfg); err != nil {
 			return nil, err
 		}
 		return c.Configuration, nil
 	case "configuration.validate":
-		if err := validate(c); err != nil {
+		if err := validate(c, cfg); err != nil {
 			return nil, err
 		}
 		conf := c.Configuration
 		if conf == nil {
 			conf = map[string]any{}
 		}
-		conf["loader"] = c.Loader
-		conf["version"] = c.Version
-		conf["port"] = c.Port
-		conf["ram"] = c.RAM
+		conf["loader"] = cfg.Loader
+		conf["version"] = cfg.Version
+		conf["port"] = cfg.Port
+		conf["ram"] = cfg.RAM
 		return conf, nil
 	case "provider.versions":
-		opt := options(c)
+		opt := options(c, cfg)
 		opt.Context = ctx
-		return loader.GetLoaderVersions(c.Loader, opt)
+		return loader.GetLoaderVersions(cfg.Loader, opt)
 	case "provider.metadata":
-		opt := options(c)
+		opt := options(c, cfg)
 		opt.Context = ctx
-		return loader.GetLoaderMetadata(c.Loader, opt)
+		return loader.GetLoaderMetadata(cfg.Loader, opt)
 	case "execution.plan":
-		if err := validate(c); err != nil {
+		if err := validate(c, cfg); err != nil {
 			return nil, err
 		}
 		if !eula(c.Directory) {
-			return nil, errors.New("Minecraft EULA must be accepted in eula.txt before launch")
+			if consent(c) {
+				if err := stageEULA(c.Directory, false); err != nil {
+					return nil, err
+				}
+			} else {
+				return nil, errors.New("Minecraft EULA must be accepted in eula.txt before launch")
+			}
 		}
-		javaPath, err := ensureJava(ctx, c)
+		javaPath, err := ensureJava(ctx, c, cfg)
 		if err != nil {
 			return nil, err
 		}
-		cmd, err := strategy.GetRunner(c.Loader).BuildCommand(javaPath, c.Directory, c.RAM, c.CustomArgs)
+		cmd, err := strategy.GetRunner(cfg.Loader).BuildCommand(javaPath, c.Directory, cfg.RAM, cfg.CustomArgs)
 		if err != nil {
 			return nil, err
 		}
-		if err := applyProperties(c); err != nil {
+		if err := applyProperties(c, cfg); err != nil {
 			return nil, err
 		}
-		return sdk.ExecutionPlan{Executable: cmd.Path, Args: cmd.Args[1:], Directory: c.Directory, Endpoints: []sdk.Endpoint{{Name: "game", Protocol: "tcp", Port: c.Port}}, Stop: sdk.StopPlan{Command: "stop", TimeoutSeconds: 30}, ReadyPattern: `Done \(`}, nil
+		return sdk.ExecutionPlan{Executable: cmd.Path, Args: cmd.Args[1:], Directory: c.Directory, Endpoints: []sdk.Endpoint{{Name: "game", Protocol: "tcp", Port: cfg.Port}}, Stop: sdk.StopPlan{Command: "stop", TimeoutSeconds: 30}, ReadyPattern: `Done \(`}, nil
 	case "provision.install", "provision.update":
-		if err := validate(c); err != nil {
+		if err := validate(c, cfg); err != nil {
 			return nil, err
 		}
 		if !consent(c) {
 			return nil, errors.New("Minecraft EULA consent receipt required before download")
 		}
-		if c.Version == "" {
+		if cfg.Version == "" {
 			return nil, errors.New("Minecraft version is required")
 		}
 		parent := filepath.Dir(c.Directory)
@@ -326,16 +341,16 @@ func Handle(ctx context.Context, method string, raw json.RawMessage) (any, error
 				return nil, e
 			}
 		}
-		javaPath, err := ensureJava(ctx, c)
+		javaPath, err := ensureJava(ctx, c, cfg)
 		if err != nil {
 			return nil, err
 		}
 		progress(35, "Preparing Java runtime")
-		l, err := loader.GetLoaderContext(ctx, c.Loader)
+		l, err := loader.GetLoaderContext(ctx, cfg.Loader)
 		if err != nil {
 			return nil, err
 		}
-		opt := options(c)
+		opt := options(c, cfg)
 		opt.Context = ctx
 		opt.JavaPath = javaPath
 		if _, err = l.Load(opt, stage, nil); err != nil {
@@ -350,17 +365,7 @@ func Handle(ctx context.Context, method string, raw json.RawMessage) (any, error
 		}
 		if update {
 			progress(95, "Applying version update")
-			rollback := stage + "-previous"
-			if err = os.Rename(c.Directory, rollback); err != nil {
-				return nil, err
-			}
-			if err = os.Rename(stage, c.Directory); err != nil {
-				if e := os.Rename(rollback, c.Directory); e != nil {
-					return nil, fmt.Errorf("replace failed: %v; rollback failed: %w", err, e)
-				}
-				return nil, err
-			}
-			if err = os.RemoveAll(rollback); err != nil {
+			if err = sdk.SwapDirectory(c.Directory, stage); err != nil {
 				return nil, err
 			}
 		} else {
@@ -370,40 +375,37 @@ func Handle(ctx context.Context, method string, raw json.RawMessage) (any, error
 			if err = os.Rename(stage, c.Directory); err != nil {
 				return nil, err
 			}
-			if err = applyProperties(c); err != nil {
+			if err = applyProperties(c, cfg); err != nil {
 				return nil, err
 			}
 		}
 		progress(100, "Installation complete")
-		return sdk.ProvisionResult{Version: c.Version, Configuration: c.Configuration}, nil
+		return sdk.ProvisionResult{Version: cfg.Version, Configuration: c.Configuration}, nil
 	case "provision.import":
 		reportProgress(ctx, c, 10, "Validating existing installation")
-		if _, err := strategy.GetRunner(c.Loader).BuildCommand("java", c.Directory, c.RAM, c.CustomArgs); err != nil {
+		if _, err := strategy.GetRunner(cfg.Loader).BuildCommand("java", c.Directory, cfg.RAM, cfg.CustomArgs); err != nil {
 			return nil, err
 		}
 		conf := c.Configuration
 		if conf == nil {
 			conf = map[string]any{}
 		}
-		conf["loader"] = c.Loader
-		conf["version"] = c.Version
-		conf["ram"] = c.RAM
-		conf["javaVersion"] = c.JavaVersion
-		conf["customArgs"] = c.CustomArgs
-		if data, e := os.ReadFile(filepath.Join(c.Directory, "server.properties")); e == nil {
-			for line := range strings.SplitSeq(string(data), "\n") {
-				kv := strings.SplitN(line, "=", 2)
-				if len(kv) == 2 && strings.TrimSpace(kv[0]) == "server-port" {
-					port, e := strconv.Atoi(strings.TrimSpace(kv[1]))
-					if e != nil || port < 1 || port > 65535 {
-						return nil, errors.New("invalid imported server-port")
-					}
-					conf["port"] = port
+		conf["loader"] = cfg.Loader
+		conf["version"] = cfg.Version
+		conf["ram"] = cfg.RAM
+		conf["javaVersion"] = cfg.JavaVersion
+		conf["customArgs"] = cfg.CustomArgs
+		if props, e := properties.ParseFile(filepath.Join(c.Directory, "server.properties")); e == nil {
+			if rawPort, ok := props.Get("server-port"); ok {
+				port, e := strconv.Atoi(strings.TrimSpace(rawPort))
+				if e != nil || port < 1 || port > 65535 {
+					return nil, errors.New("invalid imported server-port")
 				}
+				conf["port"] = port
 			}
 		}
 		reportProgress(ctx, c, 100, "Import complete")
-		return sdk.ProvisionResult{Version: c.Version, Configuration: conf}, nil
+		return sdk.ProvisionResult{Version: cfg.Version, Configuration: conf}, nil
 	case "backup.policy":
 		return sdk.BackupPolicy{Includes: []string{"."}, Excludes: []string{"logs", "crash-reports", ".naviserver"}}, nil
 	case sdk.MethodPrepareOnlineBackup:
@@ -441,13 +443,31 @@ func Handle(ctx context.Context, method string, raw json.RawMessage) (any, error
 }
 
 func copyExisting(ctx context.Context, src, dst string) error {
-	return shared.CopyDir(ctx, src, dst, shared.CopyDirOptions{
+	return sdk.CopyDir(ctx, src, dst, sdk.CopyDirOptions{
 		SymlinkErr: errors.New("symlink installation updates are unsupported"),
 	})
 }
 
+var (
+	addonManagersMu sync.Mutex
+	addonManagers   = map[string]*addons.Manager{}
+)
+
+func getAddonManager(c sdk.ServerContext, cfg javaConfig, curseForgeKey string) *addons.Manager {
+	srv := &domain.Server{ID: c.ServerID, Loader: cfg.Loader, Version: cfg.Version, Status: c.Status}
+	addonManagersMu.Lock()
+	defer addonManagersMu.Unlock()
+	if mgr, ok := addonManagers[c.ServerID]; ok {
+		mgr.UpdateAdapterContext(srv, c.Directory, curseForgeKey)
+		return mgr
+	}
+	mgr := addons.NewAdapterManager(srv, c.Directory, curseForgeKey, nil)
+	addonManagers[c.ServerID] = mgr
+	return mgr
+}
+
 // Addon request fields live beside the standard ServerContext fields.
-func handleAddons(ctx context.Context, method string, c sdk.ServerContext, raw json.RawMessage) (any, error) {
+func handleAddons(ctx context.Context, method string, c sdk.ServerContext, cfg javaConfig, raw json.RawMessage) (any, error) {
 	var p struct {
 		Query               string          `json:"query"`
 		Source              string          `json:"source"`
@@ -466,7 +486,7 @@ func handleAddons(ctx context.Context, method string, c sdk.ServerContext, raw j
 		return nil, err
 	}
 	curseForgeKey, _ := c.PluginConfiguration["curseforgeKey"].(string)
-	mgr := addons.NewAdapterManager(&domain.Server{ID: c.ServerID, Loader: c.Loader, Version: c.Version, Status: c.Status}, c.Directory, curseForgeKey, nil)
+	mgr := getAddonManager(c, cfg, curseForgeKey)
 	switch method {
 	case "addons.list":
 		return mgr.ListAddons(ctx, c.ServerID)
@@ -516,67 +536,34 @@ func handleAddons(ctx context.Context, method string, c sdk.ServerContext, raw j
 		return nil, fmt.Errorf("unsupported addon operation %q", method)
 	}
 }
-func applyProperties(c sdk.ServerContext) error {
-	if err := validate(c); err != nil {
+func applyProperties(c sdk.ServerContext, cfg javaConfig) error {
+	if err := validate(c, cfg); err != nil {
 		return err
 	}
 	path := filepath.Join(c.Directory, "server.properties")
-	b, err := os.ReadFile(path)
-	if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	lines := strings.Split(string(b), "\n")
-	seenPort := false
-	seenWhitelist := false
-	seenEnforceWhitelist := false
-	for i, line := range lines {
-		if strings.HasPrefix(strings.TrimSpace(line), "#") {
-			continue
-		}
-		kv := strings.SplitN(line, "=", 2)
-		if len(kv) == 2 {
-			switch strings.TrimSpace(kv[0]) {
-			case "server-port":
-				lines[i] = fmt.Sprintf("server-port=%d", c.Port)
-				seenPort = true
-			case "white-list":
-				seenWhitelist = true
-			case "enforce-whitelist":
-				seenEnforceWhitelist = true
-			}
-		}
-	}
-	if !seenPort {
-		lines = append(lines, fmt.Sprintf("server-port=%d", c.Port))
-	}
-	if !seenWhitelist {
-		lines = append(lines, "white-list=false")
-	}
-	if !seenEnforceWhitelist {
-		lines = append(lines, "enforce-whitelist=false")
-	}
-	tmp, err := os.CreateTemp(c.Directory, ".properties-")
+	props, err := properties.ParseFile(path)
 	if err != nil {
 		return err
 	}
-	name := tmp.Name()
-	defer os.Remove(name)
-	if _, err = tmp.WriteString(strings.Join(lines, "\n")); err != nil {
-		tmp.Close()
-		return err
+	updates := map[string]string{
+		"server-port": strconv.Itoa(cfg.Port),
 	}
-	if err = tmp.Close(); err != nil {
-		return err
+	if _, ok := props.Get("white-list"); !ok {
+		updates["white-list"] = "false"
 	}
-	return os.Rename(name, path)
+	if _, ok := props.Get("enforce-whitelist"); !ok {
+		updates["enforce-whitelist"] = "false"
+	}
+	props.SetMany(updates)
+	return props.WriteAtomic(path)
 }
 
 func entryPoint() string {
-	return shared.EntryPoint("minecraft-java")
+	return sdk.EntryPoint("minecraft-java")
 }
 
 func prepareRestore(r sdk.RestoreContext) (sdk.ProvisionResult, error) {
-	return shared.PrepareRestore(r, func(r sdk.RestoreContext) (sdk.ProvisionResult, error) {
+	return sdk.PrepareRestore(r, func(r sdk.RestoreContext) (sdk.ProvisionResult, error) {
 		config := map[string]any{}
 		maps.Copy(config, r.Configuration)
 		targetPort := r.Port
@@ -602,27 +589,24 @@ func prepareRestore(r sdk.RestoreContext) (sdk.ProvisionResult, error) {
 		if r.Version != "" {
 			config["version"] = r.Version
 		}
-		if r.Loader != "" {
-			config["loader"] = r.Loader
-		}
 		c := r.ServerContext
 		c.Configuration = config
 		c.Port = targetPort
-		c = normalized(c)
-		if err := validate(c); err != nil {
+		cfg := parseJavaConfig(c)
+		if err := validate(c, cfg); err != nil {
 			return sdk.ProvisionResult{}, err
 		}
-		if _, err := strategy.GetRunner(c.Loader).BuildCommand("java", c.Directory, c.RAM, c.CustomArgs); err != nil {
+		if _, err := strategy.GetRunner(cfg.Loader).BuildCommand("java", c.Directory, cfg.RAM, cfg.CustomArgs); err != nil {
 			return sdk.ProvisionResult{}, fmt.Errorf("restored Java runtime incomplete: %w", err)
 		}
-		if err := applyProperties(c); err != nil {
+		if err := applyProperties(c, cfg); err != nil {
 			return sdk.ProvisionResult{}, err
 		}
-		config["loader"] = c.Loader
-		config["version"] = c.Version
-		config["ram"] = c.RAM
-		config["javaVersion"] = c.JavaVersion
-		config["customArgs"] = c.CustomArgs
-		return sdk.ProvisionResult{Version: c.Version, Configuration: config}, nil
+		config["loader"] = cfg.Loader
+		config["version"] = cfg.Version
+		config["ram"] = cfg.RAM
+		config["javaVersion"] = cfg.JavaVersion
+		config["customArgs"] = cfg.CustomArgs
+		return sdk.ProvisionResult{Version: cfg.Version, Configuration: config}, nil
 	})
 }

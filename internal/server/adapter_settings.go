@@ -2,16 +2,18 @@ package server
 
 import (
 	"fmt"
-	"github.com/andre-carbajal/plugin-minecraft-java/internal/domain"
-	"github.com/andre-carbajal/plugin-minecraft-java/internal/jvm"
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/andre-carbajal/naviserver-plugin-sdk/properties"
+	"github.com/andre-carbajal/plugin-minecraft-java/internal/domain"
+	"github.com/andre-carbajal/plugin-minecraft-java/internal/jvm"
 )
 
 // ReadAdapterSettings reads only the explicitly supplied installation and server metadata.
 func ReadAdapterSettings(srv *domain.Server, root string) (*ServerSettings, error) {
-	props, err := parsePropertiesFile(filepath.Join(root, "server.properties"))
+	props, err := properties.ParseFile(filepath.Join(root, "server.properties"))
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse server.properties: %w", err)
 	}
@@ -98,7 +100,7 @@ func ApplyAdapterSettings(root string, next ServerSettings) error {
 
 	path := filepath.Join(root, "server.properties")
 
-	props, err := parsePropertiesFile(path)
+	props, err := properties.ParseFile(path)
 	if err != nil {
 		return fmt.Errorf("failed to parse server.properties: %w", err)
 	}
@@ -120,7 +122,7 @@ func ApplyAdapterSettings(root string, next ServerSettings) error {
 		"simulation-distance":  strconv.Itoa(next.SimulationDistance),
 	})
 
-	if err := props.Write(path); err != nil {
+	if err := props.WriteAtomic(path); err != nil {
 		return fmt.Errorf("failed to write server.properties: %w", err)
 	}
 

@@ -21,6 +21,7 @@ import (
 )
 
 type Manager struct {
+	adapterMu            sync.RWMutex
 	adapterServer        *domain.Server
 	adapterRoot          string
 	adapterCurseForgeKey string
@@ -45,7 +46,10 @@ func NewManager() *Manager {
 }
 
 func (m *Manager) resolveCurseForgeAPIKey() string {
-	return strings.TrimSpace(m.adapterCurseForgeKey)
+	m.adapterMu.RLock()
+	key := m.adapterCurseForgeKey
+	m.adapterMu.RUnlock()
+	return strings.TrimSpace(key)
 }
 
 func (m *Manager) preloadModrinthIcons(ctx context.Context, versions map[string]modrinthVersion) map[string]string {
@@ -363,22 +367,6 @@ func sortAddons(addons []Addon) {
 			return addons[i].Status < addons[j].Status
 		}
 		return strings.ToLower(addons[i].Name) < strings.ToLower(addons[j].Name)
-	})
-}
-
-func (m *Manager) SearchAddons(
-	ctx context.Context,
-	serverID,
-	query,
-	source string,
-	offset,
-	limit int,
-) (*SearchResponse, error) {
-	return m.SearchAddonsWithOptions(ctx, serverID, SearchRequest{
-		Query:  query,
-		Source: source,
-		Offset: offset,
-		Limit:  limit,
 	})
 }
 
@@ -866,14 +854,19 @@ func (m *Manager) resolveServerAddonContext(serverID string) (*domain.Server, st
 }
 
 func (m *Manager) resolveServerAddonContextWithOptions(serverID string, createAddonDir bool) (*domain.Server, string, AddonType, string, []string, error) {
+	m.adapterMu.RLock()
 	if m.adapterServer == nil {
+		m.adapterMu.RUnlock()
 		return nil, "", "", "", nil, fmt.Errorf("server context not configured")
 	}
 	if serverID != m.adapterServer.ID {
+		m.adapterMu.RUnlock()
 		return nil, "", "", "", nil, fmt.Errorf("server context mismatch")
 	}
-	srv := m.adapterServer
+	srvCopy := *m.adapterServer
+	srv := &srvCopy
 	root := m.adapterRoot
+	m.adapterMu.RUnlock()
 	addonType, relativePath, loaders, ok := addonScopeForLoader(strings.ToLower(srv.Loader))
 	if !ok {
 		return nil, "", "", "", nil, fmt.Errorf("addon management is only supported for paper, fabric, forge and neoforge servers")

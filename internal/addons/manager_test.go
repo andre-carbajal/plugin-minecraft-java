@@ -6,8 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"github.com/andre-carbajal/plugin-minecraft-java/internal/domain"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -528,7 +528,7 @@ func TestSearchAddonsPropagatesCurseForgeErrors(t *testing.T) {
 		return 400, `{"error":"invalid CurseForge request"}`
 	})
 
-	_, err := m.SearchAddons(context.Background(), srv.ID, "server", string(AddonSourceCurseForge), 0, 20)
+	_, err := m.SearchAddonsWithOptions(context.Background(), srv.ID, SearchRequest{Query: "server", Source: string(AddonSourceCurseForge), Offset: 0, Limit: 20})
 	if err == nil || !strings.Contains(err.Error(), "request failed (400)") {
 		t.Fatalf("expected CurseForge API error to be returned, got %v", err)
 	}
