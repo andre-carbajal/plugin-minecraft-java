@@ -9,7 +9,7 @@ import (
 
 const Java = "minecraft-java.png"
 
-var JavaLoaders = []string{"vanilla.webp", "paper.webp", "fabric.webp", "forge.webp", "neoforge.webp"}
+var JavaLoaders = []string{"vanilla.webp", "paper.webp", "fabric.webp", "forge.webp", "neoforge.webp", "calcite.webp"}
 
 func JavaLoaderResourcePaths() []string {
 	paths := make([]string, len(JavaLoaders))

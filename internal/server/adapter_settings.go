@@ -18,6 +18,11 @@ func ReadAdapterSettings(srv *domain.Server, root string) (*ServerSettings, erro
 		return nil, fmt.Errorf("failed to parse server.properties: %w", err)
 	}
 
+	requiredJava := jvm.GetJavaVersionForMC(srv.Version)
+	if strings.EqualFold(srv.Loader, "calcite") {
+		requiredJava = 0
+	}
+
 	settings := &ServerSettings{
 		Name:                srv.Name,
 		RAM:                 srv.RAM,
@@ -25,7 +30,7 @@ func ReadAdapterSettings(srv *domain.Server, root string) (*ServerSettings, erro
 		Loader:              srv.Loader,
 		Version:             srv.Version,
 		JavaVersion:         srv.JavaVersion,
-		RequiredJavaVersion: jvm.GetJavaVersionForMC(srv.Version),
+		RequiredJavaVersion: requiredJava,
 		Gamemode:            "survival",
 		Difficulty:          "easy",
 		MOTD:                "A Minecraft Server",

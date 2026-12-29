@@ -42,7 +42,7 @@ func Manifest() sdk.Manifest {
 		Types: []sdk.ServerType{{
 			ID: ID, Name: "Minecraft Java", IconFile: "server-icon.png", Capabilities: sdk.Capabilities{Console: true, Files: true, Backups: true, Players: true, Addons: true, Tunnels: true},
 			PortAllocations: []sdk.PortAllocation{{Name: "game", Protocol: "tcp", ConfigKey: "port", Primary: true}},
-			Configuration:   sdk.Schema{Type: "object", Properties: map[string]sdk.Schema{"loader": {Type: "string", Default: "vanilla", Enum: []any{"vanilla", "paper", "fabric", "forge", "neoforge"}}, "version": {Type: "string"}, "port": {Type: "integer", Default: 25565}, "ram": {Type: "integer", Default: 2048}, "javaVersion": {Type: "integer"}, "customArgs": {Type: "string"}, "buildVersion": {Type: "string"}, "loaderVersion": {Type: "string"}, "installerVersion": {Type: "string"}, "includeSnapshots": {Type: "boolean"}, "includeUnstable": {Type: "boolean"}}},
+			Configuration:   sdk.Schema{Type: "object", Properties: map[string]sdk.Schema{"loader": {Type: "string", Default: "vanilla", Enum: []any{"vanilla", "paper", "fabric", "forge", "neoforge", "calcite"}}, "version": {Type: "string"}, "port": {Type: "integer", Default: 25565}, "ram": {Type: "integer", Default: 2048}, "javaVersion": {Type: "integer"}, "customArgs": {Type: "string"}, "buildVersion": {Type: "string"}, "loaderVersion": {Type: "string"}, "installerVersion": {Type: "string"}, "includeSnapshots": {Type: "boolean"}, "includeUnstable": {Type: "boolean"}}},
 		}},
 	}
 }
@@ -156,7 +156,36 @@ func stageEULA(dir string, update bool) error {
 	return os.WriteFile(path, []byte("eula=false\n"), 0600)
 }
 
+func stageCalciteProperties(dir string, update bool) error {
+	if update {
+		return nil
+	}
+	path := filepath.Join(dir, "calcite.properties")
+	props, err := properties.ParseFile(path)
+	if err != nil {
+		return err
+	}
+	updates := map[string]string{}
+	for key, value := range map[string]string{
+		"hot-restart": "false",
+		"crash-guard": "false",
+		"auto-update": "off",
+	} {
+		if _, ok := props.Get(key); !ok {
+			updates[key] = value
+		}
+	}
+	if len(updates) == 0 {
+		return nil
+	}
+	props.SetMany(updates)
+	return props.WriteAtomic(path)
+}
+
 func ensureJava(ctx context.Context, c sdk.ServerContext, cfg javaConfig) (string, error) {
+	if cfg.Loader == "calcite" {
+		return "", nil
+	}
 	if c.RuntimesPath == "" {
 		return "", errors.New("runtimesPath is required")
 	}
@@ -207,10 +236,10 @@ func Handle(ctx context.Context, method string, raw json.RawMessage) (any, error
 		if err != nil {
 			return nil, err
 		}
-		if request.Params.Loader == "paper" && len(metadata.BuildVersions) == 0 {
+		if (request.Params.Loader == "paper" || request.Params.Loader == "calcite") && len(metadata.BuildVersions) == 0 {
 			return nil, errors.New("provider returned no compatible builds")
 		}
-		if request.Params.Loader != "vanilla" && request.Params.Loader != "paper" && len(metadata.LoaderVersions) == 0 {
+		if request.Params.Loader != "vanilla" && request.Params.Loader != "paper" && request.Params.Loader != "calcite" && len(metadata.LoaderVersions) == 0 {
 			return nil, errors.New("provider returned no compatible loader versions")
 		}
 		return map[string]any{"loaders": loader.GetAvailableLoaders(), "metadata": metadata}, nil
@@ -229,6 +258,10 @@ func Handle(ctx context.Context, method string, raw json.RawMessage) (any, error
 		return handleAddons(ctx, method, c, cfg, raw)
 	}
 	switch method {
+	case "server.capabilities":
+		caps := Manifest().Types[0].Capabilities
+		caps.Addons = addons.SupportsLoader(cfg.Loader)
+		return map[string]any{"capabilities": caps}, nil
 	case sdk.MethodTunnelDescribe:
 		return sdk.TunnelDescriptor{
 			Supported:     true,
@@ -345,7 +378,11 @@ func Handle(ctx context.Context, method string, raw json.RawMessage) (any, error
 		if err != nil {
 			return nil, err
 		}
-		progress(35, "Preparing Java runtime")
+		if cfg.Loader == "calcite" {
+			progress(35, "Preparing runtime")
+		} else {
+			progress(35, "Preparing Java runtime")
+		}
 		l, err := loader.GetLoaderContext(ctx, cfg.Loader)
 		if err != nil {
 			return nil, err
@@ -362,6 +399,11 @@ func Handle(ctx context.Context, method string, raw json.RawMessage) (any, error
 		}
 		if err = stageEULA(stage, update); err != nil {
 			return nil, err
+		}
+		if cfg.Loader == "calcite" {
+			if err = stageCalciteProperties(stage, update); err != nil {
+				return nil, err
+			}
 		}
 		if update {
 			progress(95, "Applying version update")

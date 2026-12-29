@@ -21,24 +21,24 @@ vm.runInNewContext(script,sandbox);
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 function requests(){return sent.filter(m=>m.type==='naviserver:rpc');}
 function latestDraft(){return sent.filter(m=>m.type==='naviserver:draft').at(-1);}
-async function respond(request,metadata,error){port.onmessage({data:{id:request.id,...(error?{error}:{result:{loaders:['vanilla','paper','fabric','forge','neoforge'],metadata}})}});await tick();}
+async function respond(request,metadata,error){port.onmessage({data:{id:request.id,...(error?{error}:{result:{loaders:['vanilla','paper','fabric','forge','neoforge','calcite'],metadata}})}});await tick();}
 async function event(id,name='change'){for(const fn of elements[id].handlers[name]||[])fn({target:elements[id]});await tick();}
 async function settle(loader){
- const meta={minecraftVersions:['1.21.1'],buildVersions:loader==='paper'?['123']:[],loaderVersions:['fabric','forge','neoforge'].includes(loader)?['0.16']:[],installerVersions:loader==='fabric'?['1.0']:[]};
+ const meta={minecraftVersions:['1.21.1'],buildVersions:['paper','calcite'].includes(loader)?['123']:[],loaderVersions:['fabric','forge','neoforge'].includes(loader)?['0.16']:[],installerVersions:loader==='fabric'?['1.0']:[]};
  await respond(requests().at(-1),meta);
  await respond(requests().at(-1),meta);
 }
 (async()=>{
  listeners.message({source:parent,data:{type:'naviserver:init'},ports:[port]});
  await settle('vanilla');
- for(const loader of ['vanilla','paper','fabric','forge','neoforge']){
+ for(const loader of ['vanilla','paper','fabric','forge','neoforge','calcite']){
   elements.loader.value=loader;await event('loader');await settle(loader);
-  for(const iconLoader of ['vanilla','paper','fabric','forge','neoforge']){
+  for(const iconLoader of ['vanilla','paper','fabric','forge','neoforge','calcite']){
    assert.equal(elements['icon-'+iconLoader].hidden,iconLoader!==loader,loader+' icon '+iconLoader);
   }
   assert.equal(elements.snapshotLabel.hidden,loader!=='vanilla',loader+' snapshots');
-  assert.equal(elements.unstableLabel.hidden,!['paper','fabric','forge','neoforge'].includes(loader),loader+' unstable');
-  assert.equal(elements.buildLabel.hidden,loader!=='paper',loader+' build');
+  assert.equal(elements.unstableLabel.hidden,!['paper','fabric','forge','neoforge','calcite'].includes(loader),loader+' unstable');
+  assert.equal(elements.buildLabel.hidden,!['paper','calcite'].includes(loader),loader+' build');
   assert.equal(elements.loaderVersionLabel.hidden,!['fabric','forge','neoforge'].includes(loader),loader+' loader version');
   assert.equal(latestDraft().valid,true,loader+' valid');
   assert.equal(latestDraft().data.configuration.loader,loader);
@@ -66,5 +66,5 @@ async function settle(loader){
  assert.equal(requests().length,before+1);
  port.onmessage({data:{type:'naviserver:busy',busy:true}});
  assert.equal(elements.name.disabled,true);
- console.log('PASS iframe five loaders, stale replies, failure/retry and busy');
+ console.log('PASS iframe six loaders, stale replies, failure/retry and busy');
 })().catch(error=>{console.error(error);process.exitCode=1;});
