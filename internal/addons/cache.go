@@ -228,10 +228,6 @@ func addonModifiedUnix(value string) int64 {
 	return parsed.UnixNano()
 }
 
-func cachedAddonForItem(cache *persistentAddonCache, item scannedAddonFile, addonType AddonType) (Addon, bool) {
-	return cachedAddonForItemWithProvenance(cache, nil, item, addonType)
-}
-
 func cachedAddonForItemWithProvenance(
 	cache *persistentAddonCache,
 	provenance *addonProvenanceStore,

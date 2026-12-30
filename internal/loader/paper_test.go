@@ -49,9 +49,9 @@ func TestPaperDownloadVerifiesSHA256BeforeKeepingFile(t *testing.T) {
 	}))
 	defer server.Close()
 
-	loader := &PaperLoader{Context: context.Background()}
+	loader := &PaperLoader{}
 	path := filepath.Join(t.TempDir(), "server.jar")
-	if err := loader.downloadFile(server.URL, path, checksum, nil); err != nil {
+	if err := loader.downloadFile(context.Background(), server.URL, path, checksum); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := os.ReadFile(path); err != nil || string(got) != string(data) {
@@ -59,7 +59,7 @@ func TestPaperDownloadVerifiesSHA256BeforeKeepingFile(t *testing.T) {
 	}
 
 	badPath := filepath.Join(t.TempDir(), "server.jar")
-	err := loader.downloadFile(server.URL, badPath, strings.Repeat("0", 64), nil)
+	err := loader.downloadFile(context.Background(), server.URL, badPath, strings.Repeat("0", 64))
 	if err == nil || !strings.Contains(err.Error(), "SHA-256 mismatch") {
 		t.Fatalf("checksum mismatch was accepted: %v", err)
 	}
@@ -88,9 +88,9 @@ func TestPaperMetadataSkipsAlphaOnlyLeadingVersionsUnlessUnstableEnabled(t *test
 	paperAPIURL = server.URL + "/projects/paper"
 	t.Cleanup(func() { paperAPIURL = previous })
 
-	p := &PaperLoader{Context: context.Background()}
+	p := &PaperLoader{}
 
-	stableMeta, err := p.GetMetadata(LoaderOptions{})
+	stableMeta, err := p.GetMetadata(context.Background(), LoaderOptions{})
 	if err != nil {
 		t.Fatalf("stable GetMetadata failed: %v", err)
 	}
@@ -104,7 +104,7 @@ func TestPaperMetadataSkipsAlphaOnlyLeadingVersionsUnlessUnstableEnabled(t *test
 		t.Fatalf("expected stable BuildVersions [224], got %#v", stableMeta.BuildVersions)
 	}
 
-	unstableMeta, err := p.GetMetadata(LoaderOptions{IncludeUnstable: true})
+	unstableMeta, err := p.GetMetadata(context.Background(), LoaderOptions{IncludeUnstable: true})
 	if err != nil {
 		t.Fatalf("unstable GetMetadata failed: %v", err)
 	}

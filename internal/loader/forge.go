@@ -2,11 +2,9 @@ package loader
 
 import (
 	"context"
-	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"io"
-	"github.com/andre-carbajal/plugin-minecraft-java/internal/domain"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -18,9 +16,10 @@ const (
 	ForgePromotionsURL    = "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json"
 	ForgeMavenMetadataURL = "https://maven.minecraftforge.net/net/minecraftforge/forge/maven-metadata.xml"
 	ForgeMavenURL         = "https://maven.minecraftforge.net/net/minecraftforge/forge/"
+	installerJarFilename  = "installer.jar"
 )
 
-type ForgeLoader struct{ Context context.Context }
+type ForgeLoader struct{}
 
 type forgePromotions struct {
 	Promos map[string]string `json:"promos"`
@@ -38,19 +37,9 @@ func NewForgeLoader() *ForgeLoader {
 	return &ForgeLoader{}
 }
 
-func (l *ForgeLoader) GetSupportedVersions(options LoaderOptions) ([]string, error) {
-	resp, err := requestGet(l.Context, ForgePromotionsURL)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("API responded with status %d", resp.StatusCode)
-	}
-
+func (l *ForgeLoader) GetSupportedVersions(ctx context.Context, _ LoaderOptions) ([]string, error) {
 	var response forgePromotions
-	if err := json.NewDecoder(resp.Body).Decode(&response); err != nil {
+	if err := fetchJSON(ctx, ForgePromotionsURL, &response); err != nil {
 		return nil, err
 	}
 
@@ -70,8 +59,8 @@ func (l *ForgeLoader) GetSupportedVersions(options LoaderOptions) ([]string, err
 	return versions, nil
 }
 
-func (l *ForgeLoader) GetMetadata(options LoaderOptions) (*LoaderMetadata, error) {
-	versions, err := l.GetSupportedVersions(options)
+func (l *ForgeLoader) GetMetadata(ctx context.Context, options LoaderOptions) (*LoaderMetadata, error) {
+	versions, err := l.GetSupportedVersions(ctx, options)
 	if err != nil {
 		return nil, err
 	}
@@ -84,24 +73,28 @@ func (l *ForgeLoader) GetMetadata(options LoaderOptions) (*LoaderMetadata, error
 		target = versions[0]
 	}
 	if target != "" {
-		md.LoaderVersions, _ = l.getLoaderVersions(target)
+		loaderVersions, err := l.getLoaderVersions(ctx, target)
+		if err != nil {
+			return nil, err
+		}
+		md.LoaderVersions = loaderVersions
 	}
 	return md, nil
 }
 
-func (l *ForgeLoader) getLoaderVersions(minecraftVersion string) ([]string, error) {
-	resp, err := requestGet(l.Context, ForgeMavenMetadataURL)
+func (l *ForgeLoader) getLoaderVersions(ctx context.Context, minecraftVersion string) ([]string, error) {
+	resp, err := requestGet(ctx, ForgeMavenMetadataURL)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("API responded with status %d", resp.StatusCode)
+		return nil, fmt.Errorf(apiStatusErrorFmt, resp.StatusCode)
 	}
 
 	var metadata forgeMavenMetadata
-	if err := xml.NewDecoder(resp.Body).Decode(&metadata); err != nil {
+	if err := xml.NewDecoder(io.LimitReader(resp.Body, maxLoaderBodyBytes)).Decode(&metadata); err != nil {
 		return nil, err
 	}
 
@@ -117,124 +110,65 @@ func (l *ForgeLoader) getLoaderVersions(minecraftVersion string) ([]string, erro
 	return versions, nil
 }
 
-func (l *ForgeLoader) Load(options LoaderOptions, destDir string, progressChan chan<- domain.ProgressEvent) (string, error) {
-	versionID := options.MCVersion
-	if versionID == "" {
-		versions, err := l.GetSupportedVersions(options)
-		if err != nil || len(versions) == 0 {
-			return "", fmt.Errorf("error getting Forge versions: %w", err)
-		}
-		versionID = versions[0]
-	}
-	if progressChan != nil {
-		progressChan <- domain.ProgressEvent{Message: fmt.Sprintf("Searching for version %s...", versionID)}
-	}
-
-	supportedVersions, err := l.GetSupportedVersions(options)
+func (l *ForgeLoader) Load(ctx context.Context, options LoaderOptions, destDir string) (string, error) {
+	supportedVersions, err := l.GetSupportedVersions(ctx, options)
 	if err != nil {
 		return "", fmt.Errorf("error getting Forge versions: %w", err)
 	}
 
-	versionExists := slices.Contains(supportedVersions, versionID)
-
-	if !versionExists {
+	versionID := options.MCVersion
+	if versionID == "" {
+		if len(supportedVersions) == 0 {
+			return "", fmt.Errorf("no versions found for Forge")
+		}
+		versionID = supportedVersions[0]
+	}
+	if !slices.Contains(supportedVersions, versionID) {
 		return "", fmt.Errorf("version %s not found in Forge", versionID)
 	}
 
-	if progressChan != nil {
-		progressChan <- domain.ProgressEvent{Message: "Getting loader versions..."}
-	}
-	loaderVersions, err := l.getLoaderVersions(versionID)
+	loaderVersions, err := l.getLoaderVersions(ctx, versionID)
 	if err != nil {
 		return "", fmt.Errorf("error getting Forge loader versions: %w", err)
 	}
 	if len(loaderVersions) == 0 {
 		return "", fmt.Errorf("no loader versions found for Forge on minecraft version %s", versionID)
 	}
-	forgeVersion := loaderVersions[0]
-	if options.LoaderVersion != "" {
-		selected := options.LoaderVersion
-		if !strings.HasPrefix(selected, versionID+"-") {
-			selected = versionID + "-" + selected
-		}
-		found := false
-		for _, version := range loaderVersions {
-			if version == selected {
-				forgeVersion = version
-				found = true
-				break
-			}
-		}
-		if !found {
-			return "", fmt.Errorf("invalid Forge loader version: %s", options.LoaderVersion)
-		}
-	}
 
-	downloadURL := fmt.Sprintf("%s%s/forge-%s-installer.jar", ForgeMavenURL, forgeVersion, forgeVersion)
-
-	installerPath := filepath.Join(destDir, "installer.jar")
-	if progressChan != nil {
-		progressChan <- domain.ProgressEvent{Message: fmt.Sprintf("Downloading Forge installer.jar from: %s", downloadURL)}
-	}
-
-	err = l.downloadFile(downloadURL, installerPath, progressChan)
+	forgeVersion, err := resolveForgeVersion(loaderVersions, versionID, options.LoaderVersion)
 	if err != nil {
 		return "", err
 	}
 
-	if progressChan != nil {
-		progressChan <- domain.ProgressEvent{Message: "Running Forge installer..."}
+	downloadURL := fmt.Sprintf("%s%s/forge-%s-installer.jar", ForgeMavenURL, forgeVersion, forgeVersion)
+	installerPath := filepath.Join(destDir, installerJarFilename)
+	if err := downloadLoaderFile(ctx, downloadURL, installerPath); err != nil {
+		return "", err
 	}
-	cmd, err := installerCommand(options.JavaPath, destDir, options.Context)
+
+	cmd, err := installerCommand(ctx, options.JavaPath, destDir)
 	if err != nil {
 		return "", fmt.Errorf("cannot prepare Forge installer: %w", err)
 	}
-
 	if err := cmd.Run(); err != nil {
 		return "", fmt.Errorf("error running Forge installer: %w", err)
-	}
-
-	if progressChan != nil {
-		progressChan <- domain.ProgressEvent{Message: "Cleaning up installation files..."}
 	}
 	if err := os.Remove(installerPath); err != nil {
 		return "", fmt.Errorf("error removing installer: %w", err)
 	}
-
-	if progressChan != nil {
-		progressChan <- domain.ProgressEvent{Message: "Forge installation completed.", Progress: 100}
-	}
 	return versionID, nil
 }
 
-func (l *ForgeLoader) downloadFile(url string, dest string, progressChan chan<- domain.ProgressEvent) error {
-	out, err := os.Create(dest)
-	if err != nil {
-		return err
+func resolveForgeVersion(loaderVersions []string, mcVersion, requested string) (string, error) {
+	if requested == "" {
+		return loaderVersions[0], nil
 	}
-	defer out.Close()
-
-	resp, err := requestGet(l.Context, url)
-	if err != nil {
-		return err
+	selected := requested
+	if !strings.HasPrefix(selected, mcVersion+"-") {
+		selected = mcVersion + "-" + selected
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("error downloading file: status %d", resp.StatusCode)
+	if slices.Contains(loaderVersions, selected) {
+		return selected, nil
 	}
-
-	if progressChan != nil {
-		progressChan <- domain.ProgressEvent{Message: "Starting download..."}
-	}
-
-	progressReader := &ProgressReader{
-		Reader:       resp.Body,
-		Total:        resp.ContentLength,
-		ProgressChan: progressChan,
-		Message:      "Downloading Forge installer.jar",
-	}
-
-	_, err = io.Copy(out, progressReader)
-	return err
+	return "", fmt.Errorf("invalid Forge loader version: %s", requested)
 }

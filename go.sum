@@ -1,4 +1,4 @@
 github.com/andre-carbajal/go-mcstatus v1.0.0 h1:M1Pv+knQXv/Rjy/npHn8Jhn99nKQJCgQ4X6+uwWuxuI=
 github.com/andre-carbajal/go-mcstatus v1.0.0/go.mod h1:MkHXPerVCouRGe9oFTs24WJfrrCmQyf3zER3YqRqq9o=
-github.com/andre-carbajal/naviserver-plugin-sdk v1.0.0 h1:MIjptbAdhWQPTlV+M8ic/j7lwcmbRhFi6jj1LrhUzOs=
-github.com/andre-carbajal/naviserver-plugin-sdk v1.0.0/go.mod h1:tG0tTZyTGrLIn2gPiReWt9Xl5X2AszHVnb6TFwMfMOI=
+github.com/andre-carbajal/naviserver-plugin-sdk v1.0.1 h1:d+GM2CllFxZPW2E4hFFOJPFXsTc5qtr83Y2gVO7Ukdc=
+github.com/andre-carbajal/naviserver-plugin-sdk v1.0.1/go.mod h1:tG0tTZyTGrLIn2gPiReWt9Xl5X2AszHVnb6TFwMfMOI=

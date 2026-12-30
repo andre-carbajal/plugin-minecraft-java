@@ -3,6 +3,7 @@ package addons
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"sort"
@@ -11,18 +12,18 @@ import (
 	"sync"
 )
 
+const modrinthProjectBaseURL = "https://modrinth.com/project/"
+
 type modrinthDependency struct {
 	VersionID      string `json:"version_id"`
 	ProjectID      string `json:"project_id"`
-	FileName       string `json:"file_name"`
 	DependencyType string `json:"dependency_type"`
 }
 
 type modrinthFile struct {
-	Hashes  map[string]string `json:"hashes"`
-	URL     string            `json:"url"`
-	Name    string            `json:"filename"`
-	Primary bool              `json:"primary"`
+	URL     string `json:"url"`
+	Name    string `json:"filename"`
+	Primary bool   `json:"primary"`
 }
 
 type modrinthVersion struct {
@@ -64,20 +65,28 @@ func (v modrinthVersion) PrimaryFilename() string {
 
 type modrinthSearchResponse struct {
 	Hits []struct {
-		ProjectID   string   `json:"project_id"`
-		Slug        string   `json:"slug"`
-		Title       string   `json:"title"`
-		Author      string   `json:"author"`
-		Description string   `json:"description"`
-		IconURL     string   `json:"icon_url"`
-		Downloads   int64    `json:"downloads"`
-		LatestID    string   `json:"latest_version"`
-		ProjectType string   `json:"project_type"`
-		Categories  []string `json:"categories"`
+		ProjectID   string `json:"project_id"`
+		Slug        string `json:"slug"`
+		Title       string `json:"title"`
+		Author      string `json:"author"`
+		Description string `json:"description"`
+		IconURL     string `json:"icon_url"`
+		Downloads   int64  `json:"downloads"`
+		LatestID    string `json:"latest_version"`
+		ProjectType string `json:"project_type"`
 	} `json:"hits"`
 	Offset    int `json:"offset"`
-	Limit     int `json:"limit"`
 	TotalHits int `json:"total_hits"`
+}
+
+type modrinthSearchParams struct {
+	Query        string
+	Loaders      []string
+	MCVersion    string
+	Categories   []string
+	ReleaseTypes map[ReleaseType]bool
+	Offset       int
+	Limit        int
 }
 
 func (m *Manager) modrinthVersionsFromHashes(ctx context.Context, items []scannedAddonFile) (map[string]modrinthVersion, error) {
@@ -168,18 +177,9 @@ func quoteCSV(items []string) string {
 	return strings.Join(quoted, ",")
 }
 
-func (m *Manager) searchModrinth(
-	ctx context.Context,
-	query string,
-	loaders []string,
-	mcVersion string,
-	categories []string,
-	releaseTypes map[ReleaseType]bool,
-	offset,
-	limit int,
-) ([]SearchResult, bool, error) {
-	trimmedQuery := strings.TrimSpace(query)
-	endpoint := modrinthSearchEndpoint(query, loaders, mcVersion, offset, limit, categories...)
+func (m *Manager) searchModrinth(ctx context.Context, params modrinthSearchParams) ([]SearchResult, bool, error) {
+	trimmedQuery := strings.TrimSpace(params.Query)
+	endpoint := modrinthSearchEndpoint(params.Query, params.Loaders, params.MCVersion, params.Offset, params.Limit, params.Categories...)
 	var response modrinthSearchResponse
 	if err := m.doJSON(ctx, http.MethodGet, endpoint, nil, nil, &response); err != nil {
 		return nil, false, err
@@ -188,17 +188,20 @@ func (m *Manager) searchModrinth(
 	type hitEntry struct {
 		result SearchResult
 		keep   bool
+		err    error
 	}
 	entries := make([]hitEntry, len(response.Hits))
-	needsVersionLookup := trimmedQuery != "" || len(releaseTypes) > 0
+	needsVersionLookup := trimmedQuery != "" || len(params.ReleaseTypes) > 0
 
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 6)
+	eligibleHits := 0
 
 	for idx, hit := range response.Hits {
 		if hit.ProjectType != "mod" && hit.ProjectType != "plugin" {
 			continue
 		}
+		eligibleHits++
 		searchResult := SearchResult{
 			Source:      AddonSourceModrinth,
 			ProjectID:   hit.ProjectID,
@@ -206,7 +209,7 @@ func (m *Manager) searchModrinth(
 			ProjectName: hit.Title,
 			AuthorName:  hit.Author,
 			Description: hit.Description,
-			ProjectURL:  "https://modrinth.com/project/" + hit.Slug,
+			ProjectURL:  modrinthProjectBaseURL + hit.Slug,
 			IconURL:     hit.IconURL,
 			Downloads:   hit.Downloads,
 		}
@@ -228,9 +231,13 @@ func (m *Manager) searchModrinth(
 			sem <- struct{}{}
 			defer func() { <-sem }()
 
-			versions, _ := m.listModrinthVersions(ctx, hProjectID, loaders, mcVersion)
-			mapped := filterAddonVersionsByReleaseTypes(mapModrinthVersions(versions), releaseTypes)
-			if len(releaseTypes) > 0 && len(mapped) == 0 {
+			versions, err := m.listModrinthVersions(ctx, hProjectID, params.Loaders, params.MCVersion)
+			if err != nil {
+				entries[i] = hitEntry{err: err}
+				return
+			}
+			mapped := filterAddonVersionsByReleaseTypes(mapModrinthVersions(versions), params.ReleaseTypes)
+			if len(params.ReleaseTypes) > 0 && len(mapped) == 0 {
 				return
 			}
 			for vi, ver := range mapped {
@@ -248,17 +255,34 @@ func (m *Manager) searchModrinth(
 	}
 	wg.Wait()
 
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+
 	results := make([]SearchResult, 0, len(response.Hits))
+	var firstErr error
+	failedCount := 0
 	for _, entry := range entries {
+		if entry.err != nil {
+			failedCount++
+			if firstErr == nil {
+				firstErr = entry.err
+			}
+			slog.Default().With("component", "addons").Warn("failed to load Modrinth search hit versions", "err", entry.err)
+		}
 		if entry.keep {
 			results = append(results, entry.result)
 		}
 	}
+	if len(results) == 0 && eligibleHits > 0 && failedCount == eligibleHits && firstErr != nil {
+		return nil, false, firstErr
+	}
+
 	hasMore := false
 	if response.TotalHits > 0 {
 		hasMore = response.Offset+len(response.Hits) < response.TotalHits
 	} else {
-		hasMore = len(response.Hits) >= limit
+		hasMore = len(response.Hits) >= params.Limit
 	}
 	return results, hasMore, nil
 }
@@ -299,19 +323,23 @@ func mapModrinthReleaseType(value string) ReleaseType {
 	}
 }
 
+func mapModrinthVersion(version modrinthVersion) AddonVersion {
+	return AddonVersion{
+		VersionID:    version.VersionID,
+		VersionName:  version.VersionName,
+		VersionLabel: version.VersionNumber,
+		ReleaseType:  mapModrinthReleaseType(version.VersionType),
+		PublishedAt:  version.DatePublished,
+		DownloadURL:  version.PrimaryFileURL(),
+		Filename:     version.PrimaryFilename(),
+		Source:       AddonSourceModrinth,
+	}
+}
+
 func mapModrinthVersions(versions []modrinthVersion) []AddonVersion {
 	mapped := make([]AddonVersion, 0, len(versions))
 	for _, version := range versions {
-		mapped = append(mapped, AddonVersion{
-			VersionID:    version.VersionID,
-			VersionName:  version.VersionName,
-			VersionLabel: version.VersionNumber,
-			ReleaseType:  mapModrinthReleaseType(version.VersionType),
-			PublishedAt:  version.DatePublished,
-			DownloadURL:  version.PrimaryFileURL(),
-			Filename:     version.PrimaryFilename(),
-			Source:       AddonSourceModrinth,
-		})
+		mapped = append(mapped, mapModrinthVersion(version))
 	}
 	return mapped
 }

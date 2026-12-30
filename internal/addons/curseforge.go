@@ -11,6 +11,8 @@ import (
 	"strings"
 )
 
+const curseForgeAPIKeyHeader = "x-api-key"
+
 type curseLinks struct {
 	WebsiteURL string `json:"websiteUrl"`
 }
@@ -24,11 +26,6 @@ type curseMod struct {
 		URL string `json:"url"`
 	} `json:"logo"`
 	LogoURL string `json:"logoUrl"`
-}
-
-type curseFileHash struct {
-	Value string `json:"value"`
-	Algo  int    `json:"algo"`
 }
 
 type curseFileDependency struct {
@@ -45,7 +42,6 @@ type curseFileIndex struct {
 
 type curseFile struct {
 	ID           int64                 `json:"id"`
-	GameID       int64                 `json:"gameId"`
 	ModID        int64                 `json:"modId"`
 	DisplayName  string                `json:"displayName"`
 	FileName     string                `json:"fileName"`
@@ -53,15 +49,26 @@ type curseFile struct {
 	FileDate     string                `json:"fileDate"`
 	DownloadURL  string                `json:"downloadUrl"`
 	GameVersions []string              `json:"gameVersions"`
-	Hashes       []curseFileHash       `json:"hashes"`
 	Dependencies []curseFileDependency `json:"dependencies"`
 	Fingerprint  uint32                `json:"fileFingerprint"`
 }
 
 type curseMatch struct {
-	ID   int64     `json:"id"`
 	File curseFile `json:"file"`
 	Mod  curseMod  `json:"mod"`
+}
+
+func (match curseMatch) resolvedModID() int64 {
+	if match.File.ModID != 0 {
+		return match.File.ModID
+	}
+	return match.Mod.ID
+}
+
+type cursePagination struct {
+	Index       int `json:"index"`
+	ResultCount int `json:"resultCount"`
+	TotalCount  int `json:"totalCount"`
 }
 
 type curseFingerprintResponse struct {
@@ -76,43 +83,49 @@ type curseModsResponse struct {
 	Data []curseMod `json:"data"`
 }
 
+type curseSearchItem struct {
+	ID            int64  `json:"id"`
+	Name          string `json:"name"`
+	Slug          string `json:"slug"`
+	Summary       string `json:"summary"`
+	DownloadCount int64  `json:"downloadCount"`
+	Categories    []struct {
+		Name string `json:"name"`
+		Slug string `json:"slug"`
+	} `json:"categories"`
+	Authors []struct {
+		Name string `json:"name"`
+	} `json:"authors"`
+	Logo struct {
+		URL string `json:"url"`
+	} `json:"logo"`
+	Links              curseLinks       `json:"links"`
+	LatestFiles        []curseFile      `json:"latestFiles"`
+	LatestFilesIndexes []curseFileIndex `json:"latestFilesIndexes"`
+}
+
 type curseSearchResponse struct {
-	Data []struct {
-		ID            int64  `json:"id"`
-		Name          string `json:"name"`
-		Slug          string `json:"slug"`
-		Summary       string `json:"summary"`
-		DownloadCount int64  `json:"downloadCount"`
-		Categories    []struct {
-			Name string `json:"name"`
-			Slug string `json:"slug"`
-		} `json:"categories"`
-		Authors []struct {
-			Name string `json:"name"`
-		} `json:"authors"`
-		Logo struct {
-			URL string `json:"url"`
-		} `json:"logo"`
-		Links              curseLinks       `json:"links"`
-		LatestFiles        []curseFile      `json:"latestFiles"`
-		LatestFilesIndexes []curseFileIndex `json:"latestFilesIndexes"`
-	} `json:"data"`
-	Pagination struct {
-		Index       int `json:"index"`
-		PageSize    int `json:"pageSize"`
-		ResultCount int `json:"resultCount"`
-		TotalCount  int `json:"totalCount"`
-	} `json:"pagination"`
+	Data       []curseSearchItem `json:"data"`
+	Pagination cursePagination   `json:"pagination"`
 }
 
 type curseFilesResponse struct {
-	Data       []curseFile `json:"data"`
-	Pagination struct {
-		Index       int `json:"index"`
-		PageSize    int `json:"pageSize"`
-		ResultCount int `json:"resultCount"`
-		TotalCount  int `json:"totalCount"`
-	} `json:"pagination"`
+	Data       []curseFile     `json:"data"`
+	Pagination cursePagination `json:"pagination"`
+}
+
+type curseSearchParams struct {
+	Query        string
+	MCVersion    string
+	Loader       string
+	Categories   []string
+	ReleaseTypes map[ReleaseType]bool
+	Offset       int
+	Limit        int
+}
+
+func (m *Manager) curseForgeHeaders() map[string]string {
+	return map[string]string{curseForgeAPIKeyHeader: m.resolveCurseForgeAPIKey()}
 }
 
 func mapCurseReleaseType(value int) ReleaseType {
@@ -128,8 +141,21 @@ func mapCurseReleaseType(value int) ReleaseType {
 	}
 }
 
+func mapCurseDependencies(raw []curseFileDependency) []Dependency {
+	deps := make([]Dependency, 0, len(raw))
+	for _, dep := range raw {
+		deps = append(deps, Dependency{
+			ProjectID: strconv.FormatInt(dep.ModID, 10),
+			FileID:    dep.FileID,
+			Required:  dep.RelationType == 3,
+			Source:    string(AddonSourceCurseForge),
+		})
+	}
+	return deps
+}
+
 func (m *Manager) curseForgeByFingerprints(ctx context.Context, items []scannedAddonFile) (map[uint32]curseMatch, error) {
-	if strings.TrimSpace(m.resolveCurseForgeAPIKey()) == "" {
+	if m.resolveCurseForgeAPIKey() == "" {
 		return map[uint32]curseMatch{}, nil
 	}
 	fingerprints := make([]uint32, 0, len(items))
@@ -139,7 +165,7 @@ func (m *Manager) curseForgeByFingerprints(ctx context.Context, items []scannedA
 	var response curseFingerprintResponse
 	if err := m.doJSON(ctx, http.MethodPost, curseForgeBaseURL+"/fingerprints", map[string]any{
 		"fingerprints": fingerprints,
-	}, map[string]string{"x-api-key": m.resolveCurseForgeAPIKey()}, &response); err != nil {
+	}, m.curseForgeHeaders(), &response); err != nil {
 		return nil, err
 	}
 	matches := make(map[uint32]curseMatch, len(response.Data.ExactMatches)+len(response.LatestFiles)+len(response.Data.LatestFiles))
@@ -170,10 +196,7 @@ func (mod curseMod) iconURL() string {
 func (m *Manager) enrichCurseForgeMatches(ctx context.Context, matches map[uint32]curseMatch) error {
 	modIDs := make(map[int64]struct{})
 	for fingerprint, match := range matches {
-		modID := match.File.ModID
-		if modID == 0 {
-			modID = match.Mod.ID
-		}
+		modID := match.resolvedModID()
 		if modID == 0 {
 			continue
 		}
@@ -202,30 +225,34 @@ func (m *Manager) enrichCurseForgeMatches(ctx context.Context, matches map[uint3
 	}
 
 	for fingerprint, match := range matches {
-		modID := match.File.ModID
-		if modID == 0 {
-			modID = match.Mod.ID
-		}
+		modID := match.resolvedModID()
 		mod, ok := mods[strconv.FormatInt(modID, 10)]
 		if !ok {
 			continue
 		}
-		if strings.TrimSpace(mod.Name) == "" {
-			mod.Name = match.Mod.Name
+		matches[fingerprint] = curseMatch{
+			File: match.File,
+			Mod:  mergeCurseMod(mod, match.Mod),
 		}
-		if strings.TrimSpace(mod.Slug) == "" {
-			mod.Slug = match.Mod.Slug
-		}
-		if strings.TrimSpace(mod.Links.WebsiteURL) == "" {
-			mod.Links = match.Mod.Links
-		}
-		if mod.iconURL() == "" {
-			mod.Logo = match.Mod.Logo
-			mod.LogoURL = match.Mod.LogoURL
-		}
-		matches[fingerprint] = curseMatch{ID: match.ID, File: match.File, Mod: mod}
 	}
 	return nil
+}
+
+func mergeCurseMod(primary, fallback curseMod) curseMod {
+	if strings.TrimSpace(primary.Name) == "" {
+		primary.Name = fallback.Name
+	}
+	if strings.TrimSpace(primary.Slug) == "" {
+		primary.Slug = fallback.Slug
+	}
+	if strings.TrimSpace(primary.Links.WebsiteURL) == "" {
+		primary.Links = fallback.Links
+	}
+	if primary.iconURL() == "" {
+		primary.Logo = fallback.Logo
+		primary.LogoURL = fallback.LogoURL
+	}
+	return primary
 }
 
 func (m *Manager) fetchCurseForgeMods(ctx context.Context, ids []int64) (map[string]curseMod, error) {
@@ -236,14 +263,11 @@ func (m *Manager) fetchCurseForgeMods(ctx context.Context, ids []int64) (map[str
 
 	const batchSize = 50
 	for start := 0; start < len(ids); start += batchSize {
-		end := start + batchSize
-		if end > len(ids) {
-			end = len(ids)
-		}
+		end := min(start+batchSize, len(ids))
 		var response curseModsResponse
 		if err := m.doJSON(ctx, http.MethodPost, curseForgeBaseURL+"/mods", map[string]any{
 			"modIds": ids[start:end],
-		}, map[string]string{"x-api-key": m.resolveCurseForgeAPIKey()}, &response); err != nil {
+		}, m.curseForgeHeaders(), &response); err != nil {
 			return nil, err
 		}
 		for _, mod := range response.Data {
@@ -255,28 +279,19 @@ func (m *Manager) fetchCurseForgeMods(ctx context.Context, ids []int64) (map[str
 	return mods, nil
 }
 
-func (m *Manager) searchCurseForge(
-	ctx context.Context,
-	query,
-	mcVersion,
-	loader string,
-	categories []string,
-	releaseTypes map[ReleaseType]bool,
-	offset,
-	limit int,
-) ([]SearchResult, bool, error) {
-	if strings.TrimSpace(m.resolveCurseForgeAPIKey()) == "" {
+func (m *Manager) searchCurseForge(ctx context.Context, params curseSearchParams) ([]SearchResult, bool, error) {
+	if m.resolveCurseForgeAPIKey() == "" {
 		return nil, false, errCurseForgeKeyMissing
 	}
-	endpoint := curseForgeSearchEndpoint(query, mcVersion, loader, offset, limit, categories...)
+	endpoint := curseForgeSearchEndpoint(params.Query, params.MCVersion, params.Loader, params.Offset, params.Limit, params.Categories...)
 	var response curseSearchResponse
-	if err := m.doJSON(ctx, http.MethodGet, endpoint, nil, map[string]string{"x-api-key": m.resolveCurseForgeAPIKey()}, &response); err != nil {
+	if err := m.doJSON(ctx, http.MethodGet, endpoint, nil, m.curseForgeHeaders(), &response); err != nil {
 		return nil, false, err
 	}
 
 	sort.SliceStable(response.Data, func(i, j int) bool {
-		leftScore := curseSearchRelevanceScore(query, response.Data[i].Name, response.Data[i].Slug)
-		rightScore := curseSearchRelevanceScore(query, response.Data[j].Name, response.Data[j].Slug)
+		leftScore := curseSearchRelevanceScore(params.Query, response.Data[i].Name, response.Data[i].Slug)
+		rightScore := curseSearchRelevanceScore(params.Query, response.Data[j].Name, response.Data[j].Slug)
 		if leftScore != rightScore {
 			return leftScore > rightScore
 		}
@@ -285,67 +300,81 @@ func (m *Manager) searchCurseForge(
 
 	results := make([]SearchResult, 0, len(response.Data))
 	for _, item := range response.Data {
-		if isLikelyClientOnlyCurseProject(item.Name, item.Summary, item.Categories) {
-			continue
-		}
-		compatible, err := m.compatibleCurseSearchFiles(
-			ctx,
-			item.ID,
-			item.LatestFiles,
-			item.LatestFilesIndexes,
-			mcVersion,
-			loader,
-		)
+		result, ok, err := m.buildCurseSearchResult(ctx, item, params)
 		if err != nil {
 			return nil, false, err
 		}
-		if len(releaseTypes) > 0 {
-			filtered := make([]curseFile, 0, len(compatible))
-			for _, f := range compatible {
-				if matchesReleaseTypes(mapCurseReleaseType(f.ReleaseType), releaseTypes) {
-					filtered = append(filtered, f)
-				}
-			}
-			compatible = filtered
+		if ok {
+			results = append(results, result)
 		}
-		if len(compatible) == 0 {
-			continue
-		}
-		latest := chooseLatestCurseFile(compatible, mcVersion, loader)
-		result := SearchResult{
-			Source:      AddonSourceCurseForge,
-			ProjectID:   strconv.FormatInt(item.ID, 10),
-			ProjectSlug: item.Slug,
-			ProjectName: item.Name,
-			Description: item.Summary,
-			ProjectURL:  item.Links.WebsiteURL,
-			IconURL:     item.Logo.URL,
-			Downloads:   item.DownloadCount,
-		}
-		if len(item.Authors) > 0 {
-			result.AuthorName = item.Authors[0].Name
-		}
-		if latest != nil {
-			mapped := mapCurseFile(*latest)
-			result.Latest = &mapped
-		}
-		for i, mapped := range mapCurseFiles(compatible) {
-			result.Versions = append(result.Versions, mapped)
-			if i >= 14 {
-				break
-			}
-		}
-		results = append(results, result)
 	}
 
 	hasMore := false
 	if response.Pagination.TotalCount > 0 {
-		hasMore = response.Pagination.Index+response.Pagination.ResultCount <
-			response.Pagination.TotalCount
+		hasMore = response.Pagination.Index+response.Pagination.ResultCount < response.Pagination.TotalCount
 	} else {
-		hasMore = len(response.Data) >= limit
+		hasMore = len(response.Data) >= params.Limit
 	}
 	return results, hasMore, nil
+}
+
+func (m *Manager) buildCurseSearchResult(ctx context.Context, item curseSearchItem, params curseSearchParams) (SearchResult, bool, error) {
+	if isLikelyClientOnlyCurseProject(item.Name, item.Summary, item.Categories) {
+		return SearchResult{}, false, nil
+	}
+	compatible, err := m.compatibleCurseSearchFiles(
+		ctx,
+		item.ID,
+		item.LatestFiles,
+		item.LatestFilesIndexes,
+		params.MCVersion,
+		params.Loader,
+	)
+	if err != nil {
+		return SearchResult{}, false, err
+	}
+	compatible = filterCurseFilesByReleaseTypes(compatible, params.ReleaseTypes)
+	if len(compatible) == 0 {
+		return SearchResult{}, false, nil
+	}
+	latest := chooseLatestCurseFile(compatible, params.MCVersion, params.Loader)
+	result := SearchResult{
+		Source:      AddonSourceCurseForge,
+		ProjectID:   strconv.FormatInt(item.ID, 10),
+		ProjectSlug: item.Slug,
+		ProjectName: item.Name,
+		Description: item.Summary,
+		ProjectURL:  item.Links.WebsiteURL,
+		IconURL:     item.Logo.URL,
+		Downloads:   item.DownloadCount,
+	}
+	if len(item.Authors) > 0 {
+		result.AuthorName = item.Authors[0].Name
+	}
+	if latest != nil {
+		mapped := mapCurseFile(*latest)
+		result.Latest = &mapped
+	}
+	for i, mapped := range mapCurseFiles(compatible) {
+		result.Versions = append(result.Versions, mapped)
+		if i >= 14 {
+			break
+		}
+	}
+	return result, true, nil
+}
+
+func filterCurseFilesByReleaseTypes(files []curseFile, releaseTypes map[ReleaseType]bool) []curseFile {
+	if len(releaseTypes) == 0 {
+		return files
+	}
+	filtered := make([]curseFile, 0, len(files))
+	for _, f := range files {
+		if matchesReleaseTypes(mapCurseReleaseType(f.ReleaseType), releaseTypes) {
+			filtered = append(filtered, f)
+		}
+	}
+	return filtered
 }
 
 func (m *Manager) compatibleCurseSearchFiles(
@@ -431,7 +460,7 @@ type curseCategoriesResponse struct {
 }
 
 func (m *Manager) listCurseForgeCategories(ctx context.Context, loader string) ([]AddonCategory, error) {
-	if strings.TrimSpace(m.resolveCurseForgeAPIKey()) == "" {
+	if m.resolveCurseForgeAPIKey() == "" {
 		return nil, errCurseForgeKeyMissing
 	}
 	classID := "6"
@@ -440,7 +469,7 @@ func (m *Manager) listCurseForgeCategories(ctx context.Context, loader string) (
 	}
 	endpoint := fmt.Sprintf("%s/categories?gameId=%d&classId=%s", curseForgeBaseURL, minecraftGameID, classID)
 	var response curseCategoriesResponse
-	if err := m.doJSON(ctx, http.MethodGet, endpoint, nil, map[string]string{"x-api-key": m.resolveCurseForgeAPIKey()}, &response); err != nil {
+	if err := m.doJSON(ctx, http.MethodGet, endpoint, nil, m.curseForgeHeaders(), &response); err != nil {
 		return nil, err
 	}
 	seen := make(map[int]struct{}, len(response.Data))
@@ -495,8 +524,7 @@ func curseSearchRelevanceScore(query, name, slug string) int {
 	}
 
 	score := 0
-	parts := strings.FieldsSeq(q)
-	for part := range parts {
+	for part := range strings.FieldsSeq(q) {
 		if part == "" {
 			continue
 		}
@@ -518,17 +546,7 @@ func (m *Manager) findLatestCurseFile(ctx context.Context, modID int64, mcVersio
 	if latest == nil {
 		return nil, nil
 	}
-	deps := make([]Dependency, 0)
-	for _, dep := range latest.Dependencies {
-		required := dep.RelationType == 3
-		deps = append(deps, Dependency{
-			ProjectID: strconv.FormatInt(dep.ModID, 10),
-			FileID:    dep.FileID,
-			Required:  required,
-			Source:    string(AddonSourceCurseForge),
-		})
-	}
-	return latest, deps
+	return latest, mapCurseDependencies(latest.Dependencies)
 }
 
 func (m *Manager) resolveCurseForgeFile(ctx context.Context, projectID string, fileID int64, mcVersion, loader string) (*curseFile, []Dependency, error) {
@@ -541,36 +559,29 @@ func (m *Manager) resolveCurseForgeFile(ctx context.Context, projectID string, f
 		return nil, nil, err
 	}
 	compatible := listCompatibleCurseFiles(files, mcVersion, loader)
-	var selected *curseFile
-	if fileID > 0 {
-		for i := range compatible {
-			if compatible[i].ID == fileID {
-				selected = &compatible[i]
-				break
-			}
-		}
-	} else {
-		if len(compatible) > 0 {
-			selected = &compatible[0]
-		}
-	}
+	selected := selectCurseFileByID(compatible, fileID)
 	if selected == nil {
 		return nil, nil, nil
 	}
 	if selected.ModID == 0 {
 		selected.ModID = modID
 	}
-	deps := make([]Dependency, 0)
-	for _, dep := range selected.Dependencies {
-		required := dep.RelationType == 3
-		deps = append(deps, Dependency{
-			ProjectID: strconv.FormatInt(dep.ModID, 10),
-			FileID:    dep.FileID,
-			Required:  required,
-			Source:    string(AddonSourceCurseForge),
-		})
+	return selected, mapCurseDependencies(selected.Dependencies), nil
+}
+
+func selectCurseFileByID(compatible []curseFile, fileID int64) *curseFile {
+	if fileID <= 0 {
+		if len(compatible) > 0 {
+			return &compatible[0]
+		}
+		return nil
 	}
-	return selected, deps, nil
+	for i := range compatible {
+		if compatible[i].ID == fileID {
+			return &compatible[i]
+		}
+	}
+	return nil
 }
 
 func (m *Manager) getCurseFileDownloadURL(ctx context.Context, modID int64, fileID int64) (string, error) {
@@ -578,7 +589,7 @@ func (m *Manager) getCurseFileDownloadURL(ctx context.Context, modID int64, file
 		Data string `json:"data"`
 	}
 	endpoint := fmt.Sprintf("%s/mods/%d/files/%d/download-url", curseForgeBaseURL, modID, fileID)
-	if err := m.doJSON(ctx, http.MethodGet, endpoint, nil, map[string]string{"x-api-key": m.resolveCurseForgeAPIKey()}, &response); err != nil {
+	if err := m.doJSON(ctx, http.MethodGet, endpoint, nil, m.curseForgeHeaders(), &response); err != nil {
 		return "", err
 	}
 	return response.Data, nil
@@ -597,7 +608,7 @@ func (m *Manager) listCurseFiles(ctx context.Context, modID int64, mcVersion, lo
 		}
 		endpoint := fmt.Sprintf("%s/mods/%d/files?%s", curseForgeBaseURL, modID, values.Encode())
 		var response curseFilesResponse
-		if err := m.doJSON(ctx, http.MethodGet, endpoint, nil, map[string]string{"x-api-key": m.resolveCurseForgeAPIKey()}, &response); err != nil {
+		if err := m.doJSON(ctx, http.MethodGet, endpoint, nil, m.curseForgeHeaders(), &response); err != nil {
 			return nil, err
 		}
 		files = append(files, response.Data...)
@@ -679,11 +690,7 @@ func isCurseFileServerCompatible(file curseFile, loader string) bool {
 		return true
 	}
 	// Explicit client-only should be excluded.
-	if hasClient {
-		return false
-	}
-	// Most CurseForge files don't tag side explicitly; keep them.
-	return true
+	return !hasClient
 }
 
 func curseFileSideTags(value string) (hasClient, hasServer bool) {
@@ -728,10 +735,7 @@ func filterCurseSearchFiles(files []curseFile, indexes []curseFileIndex, mcVersi
 		allowedFileIDs[index.FileID] = struct{}{}
 	}
 
-	if !hasVersionIndex {
-		return files
-	}
-	if len(allowedFileIDs) == 0 {
+	if !hasVersionIndex || len(allowedFileIDs) == 0 {
 		return files
 	}
 	filtered := make([]curseFile, 0, len(allowedFileIDs))
@@ -765,10 +769,7 @@ func isLikelyClientOnlyCurseProject(
 	}
 
 	text := strings.ToLower(strings.TrimSpace(name + " " + summary))
-	if strings.Contains(text, "shader") || strings.Contains(text, "resource pack") {
-		return true
-	}
-	return false
+	return strings.Contains(text, "shader") || strings.Contains(text, "resource pack")
 }
 
 func containsString(items []string, value string) bool {

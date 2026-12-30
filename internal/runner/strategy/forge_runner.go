@@ -1,6 +1,7 @@
 package strategy
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -14,19 +15,22 @@ type ForgeRunner struct{}
 
 func (r *ForgeRunner) BuildCommand(javaPath string, absServerDir string, ram int, customArgs string) (*exec.Cmd, error) {
 	librariesDir := filepath.Join(absServerDir, "libraries")
-	var argsFile string
 	targetFile := "unix_args.txt"
 	if runtime.GOOS == "windows" {
 		targetFile = "win_args.txt"
 	}
 
-	if _, err := os.Stat(librariesDir); os.IsNotExist(err) {
-		return nil, fmt.Errorf("libraries directory not found in %s (required for Forge/NeoForge)", librariesDir)
+	if _, err := os.Stat(librariesDir); err != nil {
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("libraries directory not found in %s (required for Forge/NeoForge)", librariesDir)
+		}
+		return nil, fmt.Errorf("error accessing libraries directory %s: %w", librariesDir, err)
 	}
 
-	err := filepath.WalkDir(librariesDir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
+	var argsFile string
+	err := filepath.WalkDir(librariesDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
 		}
 		if !d.IsDir() && d.Name() == targetFile {
 			argsFile = path
@@ -34,11 +38,11 @@ func (r *ForgeRunner) BuildCommand(javaPath string, absServerDir string, ram int
 		}
 		return nil
 	})
-
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("error scanning libraries directory %s: %w", librariesDir, err)
+	}
 	if argsFile == "" {
-		if err != io.EOF {
-			return nil, fmt.Errorf("args file %s not found in libraries", targetFile)
-		}
+		return nil, fmt.Errorf("args file %s not found in libraries", targetFile)
 	}
 
 	args := []string{

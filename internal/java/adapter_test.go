@@ -5,10 +5,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"github.com/andre-carbajal/go-mcstatus"
 	sdk "github.com/andre-carbajal/naviserver-plugin-sdk"
 	"github.com/andre-carbajal/plugin-minecraft-java/internal/addons"
-	"github.com/andre-carbajal/plugin-minecraft-java/internal/domain"
 	"github.com/andre-carbajal/plugin-minecraft-java/internal/loader"
 	"github.com/andre-carbajal/plugin-minecraft-java/internal/server"
 	"io"
@@ -62,7 +62,7 @@ type stagedLoader struct {
 	makeEULAPathDir bool
 }
 
-func (l *stagedLoader) Load(_ loader.LoaderOptions, dir string, _ chan<- domain.ProgressEvent) (string, error) {
+func (l *stagedLoader) Load(_ context.Context, _ loader.LoaderOptions, dir string) (string, error) {
 	l.loads++
 	if err := os.WriteFile(filepath.Join(dir, "server.jar"), []byte("fixture"), 0o600); err != nil {
 		return "", err
@@ -76,11 +76,11 @@ func (l *stagedLoader) Load(_ loader.LoaderOptions, dir string, _ chan<- domain.
 	return "", nil
 }
 
-func (*stagedLoader) GetSupportedVersions(loader.LoaderOptions) ([]string, error) {
+func (*stagedLoader) GetSupportedVersions(context.Context, loader.LoaderOptions) ([]string, error) {
 	return []string{"1.21.5"}, nil
 }
 
-func (*stagedLoader) GetMetadata(loader.LoaderOptions) (*loader.LoaderMetadata, error) {
+func (*stagedLoader) GetMetadata(context.Context, loader.LoaderOptions) (*loader.LoaderMetadata, error) {
 	return &loader.LoaderMetadata{LatestVersion: "1.21.5"}, nil
 }
 
@@ -184,6 +184,8 @@ func TestConfigurationValidation(t *testing.T) {
 	for _, c := range []sdk.ServerContext{
 		{Port: 70000},
 		{Configuration: map[string]any{"ram": 100}},
+		{Configuration: map[string]any{"ram": 300000}},
+		{Configuration: map[string]any{"name": "ab"}},
 		{Configuration: map[string]any{"loader": "missing"}},
 		{Configuration: map[string]any{"javaVersion": 13}},
 	} {
@@ -438,16 +440,16 @@ type recordingLoader struct {
 	options loader.LoaderOptions
 }
 
-func (l *recordingLoader) Load(loader.LoaderOptions, string, chan<- domain.ProgressEvent) (string, error) {
+func (l *recordingLoader) Load(context.Context, loader.LoaderOptions, string) (string, error) {
 	return "", nil
 }
 
-func (l *recordingLoader) GetSupportedVersions(options loader.LoaderOptions) ([]string, error) {
+func (l *recordingLoader) GetSupportedVersions(_ context.Context, options loader.LoaderOptions) ([]string, error) {
 	l.options = options
 	return []string{"1.21.5"}, nil
 }
 
-func (l *recordingLoader) GetMetadata(options loader.LoaderOptions) (*loader.LoaderMetadata, error) {
+func (l *recordingLoader) GetMetadata(_ context.Context, options loader.LoaderOptions) (*loader.LoaderMetadata, error) {
 	l.options = options
 	return &loader.LoaderMetadata{LatestVersion: "1.21.5"}, nil
 }
@@ -488,7 +490,7 @@ func TestProviderMetadataAndVersionsUseExistingLoaderContract(t *testing.T) {
 
 func assertProviderOptions(t *testing.T, options loader.LoaderOptions, loaderID string) {
 	t.Helper()
-	if options.Context == nil || options.MCVersion != "1.21.5" || !options.IncludeSnapshots || !options.IncludeUnstable || options.BuildVersion != "paper-build" || options.LoaderVersion != "loader-build" || options.InstallerVersion != "installer-build" {
+	if options.MCVersion != "1.21.5" || !options.IncludeSnapshots || !options.IncludeUnstable || options.BuildVersion != "paper-build" || options.LoaderVersion != "loader-build" || options.InstallerVersion != "installer-build" {
 		t.Fatalf("%s provider options were not preserved: %+v", loaderID, options)
 	}
 }
@@ -604,7 +606,7 @@ func TestTunnelDescribeReturnsPlayitHint(t *testing.T) {
 
 type stagedCalciteLoader struct{}
 
-func (l *stagedCalciteLoader) Load(_ loader.LoaderOptions, dir string, _ chan<- domain.ProgressEvent) (string, error) {
+func (l *stagedCalciteLoader) Load(_ context.Context, _ loader.LoaderOptions, dir string) (string, error) {
 	name := "calcite"
 	if runtime.GOOS == "windows" {
 		name = "calcite.exe"
@@ -615,11 +617,11 @@ func (l *stagedCalciteLoader) Load(_ loader.LoaderOptions, dir string, _ chan<- 
 	return "26.4.1", nil
 }
 
-func (*stagedCalciteLoader) GetSupportedVersions(loader.LoaderOptions) ([]string, error) {
+func (*stagedCalciteLoader) GetSupportedVersions(context.Context, loader.LoaderOptions) ([]string, error) {
 	return []string{"26.4.1"}, nil
 }
 
-func (*stagedCalciteLoader) GetMetadata(loader.LoaderOptions) (*loader.LoaderMetadata, error) {
+func (*stagedCalciteLoader) GetMetadata(context.Context, loader.LoaderOptions) (*loader.LoaderMetadata, error) {
 	return &loader.LoaderMetadata{LatestVersion: "26.4.1", MinecraftVersions: []string{"26.4.1"}, BuildVersions: []string{"v1.0.2"}}, nil
 }
 
@@ -696,5 +698,49 @@ func TestServerCapabilitiesReflectsAddonSupportPerLoader(t *testing.T) {
 				t.Fatalf("loader %s addons = %v, want %v", tc.loader, caps.Addons, tc.wantAddons)
 			}
 		})
+	}
+}
+
+func TestAddonManagersCacheIsBounded(t *testing.T) {
+	addonManagersMu.Lock()
+	savedManagers := addonManagers
+	savedUsage := addonManagerUsage
+	savedSeq := addonManagerUseSeq
+	addonManagers = map[string]*addons.Manager{}
+	addonManagerUsage = map[string]uint64{}
+	addonManagerUseSeq = 0
+	addonManagersMu.Unlock()
+	t.Cleanup(func() {
+		addonManagersMu.Lock()
+		addonManagers = savedManagers
+		addonManagerUsage = savedUsage
+		addonManagerUseSeq = savedSeq
+		addonManagersMu.Unlock()
+	})
+
+	dir := t.TempDir()
+	for i := range maxCachedAddonManagers + 10 {
+		id := fmt.Sprintf("srv-%03d", i)
+		c := sdk.ServerContext{ServerID: id, Directory: dir, Configuration: map[string]any{"loader": "fabric"}}
+		getAddonManager(c, parseJavaConfig(c), "")
+	}
+	addonManagersMu.Lock()
+	gotLen := len(addonManagers)
+	_, oldestPresent := addonManagers["srv-000"]
+	_, newestPresent := addonManagers[fmt.Sprintf("srv-%03d", maxCachedAddonManagers+9)]
+	addonManagersMu.Unlock()
+	if gotLen != maxCachedAddonManagers {
+		t.Fatalf("expected bounded cache size %d, got %d", maxCachedAddonManagers, gotLen)
+	}
+	if oldestPresent || !newestPresent {
+		t.Fatalf("expected LRU eviction of oldest entry: oldestPresent=%v newestPresent=%v", oldestPresent, newestPresent)
+	}
+}
+
+func TestMetricsPropagatesContextCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := Handle(ctx, "metrics", json.RawMessage(`{"port":25565}`)); err == nil {
+		t.Fatal("expected cancelled context error")
 	}
 }

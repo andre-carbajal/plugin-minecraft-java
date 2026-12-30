@@ -31,7 +31,7 @@ go run ./cmd/minecraft-java
 
 ```bash
 go build -trimpath \
-  -ldflags "-s -w -X github.com/andre-carbajal/plugin-minecraft-java/internal/java.PluginVersion=1.0.0" \
+  -ldflags "-s -w -X github.com/andre-carbajal/plugin-minecraft-java/internal/java.PluginVersion=1.1.0" \
   -o minecraft-java ./cmd/minecraft-java
 ```
 

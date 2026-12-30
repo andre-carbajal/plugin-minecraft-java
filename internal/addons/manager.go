@@ -20,6 +20,14 @@ import (
 	"github.com/andre-carbajal/plugin-minecraft-java/internal/domain"
 )
 
+const (
+	statusStopped           = "STOPPED"
+	errServerMustBeStopped  = "server must be stopped to modify addons"
+	errProjectIDRequired    = "projectId is required"
+	errAddonIDRequired      = "addon id is required"
+	errUnsupportedSourceFmt = "unsupported source: %s"
+)
+
 type Manager struct {
 	adapterMu            sync.RWMutex
 	adapterServer        *domain.Server
@@ -55,8 +63,7 @@ func (m *Manager) resolveCurseForgeAPIKey() string {
 func (m *Manager) preloadModrinthIcons(ctx context.Context, versions map[string]modrinthVersion) map[string]string {
 	projectIDs := make(map[string]struct{})
 	for _, version := range versions {
-		projectID := strings.TrimSpace(version.ProjectID)
-		if projectID != "" {
+		if projectID := strings.TrimSpace(version.ProjectID); projectID != "" {
 			projectIDs[projectID] = struct{}{}
 		}
 	}
@@ -109,6 +116,14 @@ func (m *Manager) listAddonsReadOnly(ctx context.Context, serverID string) (*Lis
 	return m.listAddonsWithOptions(ctx, serverID, false, false, false)
 }
 
+type addonCatalogSnapshot struct {
+	modrinthCurrent   map[string]modrinthVersion
+	modrinthLatest    map[string]modrinthVersion
+	curseMatches      map[uint32]curseMatch
+	modrinthIconCache map[string]string
+	degraded          bool
+}
+
 func (m *Manager) listAddonsWithOptions(
 	ctx context.Context,
 	serverID string,
@@ -121,15 +136,68 @@ func (m *Manager) listAddonsWithOptions(
 		return nil, err
 	}
 
+	scannedItems, dirMissing, err := scanAddonFiles(root, addonDir)
+	if err != nil {
+		return nil, err
+	}
+	if dirMissing {
+		return &ListResponse{AddonType: addonType, Items: []Addon{}}, nil
+	}
+
+	provenance := readProvenanceBestEffort(addonDir)
+	cacheKey := addonListCacheKey(serverID, srv, scannedItems, provenance)
+	if !forceRefresh {
+		if cached, ok := m.getCachedAddonList(serverID, cacheKey); ok {
+			return cached, nil
+		}
+	}
+
+	if len(scannedItems) == 0 {
+		response := &ListResponse{AddonType: addonType, Items: []Addon{}}
+		m.persistAddonList(persist, serverID, cacheKey, addonDir, srv, addonType, response)
+		return response, nil
+	}
+
+	persistentCache, err := readPersistentAddonCache(addonDir, srv, addonType)
+	if err != nil {
+		persistentCache = nil
+	}
+
+	cachedAddons, itemsToRefresh := partitionAddonItems(scannedItems, persistentCache, provenance, addonType, forceRefresh)
+	if len(itemsToRefresh) == 0 {
+		response := &ListResponse{AddonType: addonType, Items: cachedAddons}
+		sortAddons(response.Items)
+		m.persistAddonList(persist, serverID, cacheKey, addonDir, srv, addonType, response)
+		return response, nil
+	}
+
+	snapshot, err := m.fetchAddonCatalogSnapshot(ctx, itemsToRefresh, loaders, srv.Version)
+	if err != nil {
+		return nil, err
+	}
+
+	addons := make([]Addon, 0, len(cachedAddons)+len(itemsToRefresh))
+	addons = append(addons, cachedAddons...)
+	for _, item := range itemsToRefresh {
+		addons = append(addons, m.buildAddonEntry(ctx, item, srv, addonType, provenance, snapshot))
+	}
+	sortAddons(addons)
+
+	response := &ListResponse{AddonType: addonType, Items: addons}
+	m.persistAddonList(persist && !snapshot.degraded, serverID, cacheKey, addonDir, srv, addonType, response)
+	return response, nil
+}
+
+func scanAddonFiles(root, addonDir string) ([]scannedAddonFile, bool, error) {
 	entries, err := os.ReadDir(addonDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return &ListResponse{AddonType: addonType, Items: []Addon{}}, nil
+			return nil, true, nil
 		}
-		return nil, fmt.Errorf("failed to read addons directory: %w", err)
+		return nil, false, fmt.Errorf("failed to read addons directory: %w", err)
 	}
 
-	scannedItems := make([]scannedAddonFile, 0)
+	scannedItems := make([]scannedAddonFile, 0, len(entries))
 	for _, entry := range entries {
 		if entry.IsDir() || !isAddonJarFile(entry.Name()) {
 			continue
@@ -153,27 +221,29 @@ func (m *Manager) listAddonsWithOptions(
 			disabled:   isAddonDisabledFile(entryName),
 		})
 	}
+	return scannedItems, false, nil
+}
 
-	provenance, provenanceErr := readAddonProvenance(addonDir)
-	if provenanceErr != nil && !errors.Is(provenanceErr, os.ErrNotExist) {
-		// A damaged or unknown provenance file must not hide installed addons.
-		// Fall back to the catalog matchers, which preserve legacy behavior.
-		slog.Default().With("component", "addons").Warn("failed to read addon provenance", "err", provenanceErr)
-		provenance = nil
-	}
-
-	cacheKey := addonListCacheKey(serverID, srv, scannedItems, provenance)
-	if !forceRefresh {
-		if cached, ok := m.getCachedAddonList(serverID, cacheKey); ok {
-			return cached, nil
-		}
-	}
-
-	persistentCache, err := readPersistentAddonCache(addonDir, srv, addonType)
+func readProvenanceBestEffort(addonDir string) *addonProvenanceStore {
+	provenance, err := readAddonProvenance(addonDir)
 	if err != nil {
-		persistentCache = nil
+		if !errors.Is(err, os.ErrNotExist) {
+			// A damaged or unknown provenance file must not hide installed addons.
+			// Fall back to the catalog matchers, which preserve legacy behavior.
+			slog.Default().With("component", "addons").Warn("failed to read addon provenance", "err", err)
+		}
+		return nil
 	}
+	return provenance
+}
 
+func partitionAddonItems(
+	scannedItems []scannedAddonFile,
+	persistentCache *persistentAddonCache,
+	provenance *addonProvenanceStore,
+	addonType AddonType,
+	forceRefresh bool,
+) ([]Addon, []scannedAddonFile) {
 	cachedAddons := make([]Addon, 0, len(scannedItems))
 	itemsToRefresh := make([]scannedAddonFile, 0, len(scannedItems))
 	for _, item := range scannedItems {
@@ -192,173 +262,199 @@ func (m *Manager) listAddonsWithOptions(
 		item.fingerprint = fp
 		itemsToRefresh = append(itemsToRefresh, item)
 	}
+	return cachedAddons, itemsToRefresh
+}
 
-	if len(scannedItems) == 0 {
-		response := &ListResponse{AddonType: addonType, Items: []Addon{}}
-		if persist {
-			m.storeCachedAddonList(serverID, cacheKey, response)
-			_ = writePersistentAddonCache(addonDir, srv, addonType, response)
-		}
-		return response, nil
+func (m *Manager) persistAddonList(
+	persist bool,
+	serverID,
+	cacheKey,
+	addonDir string,
+	srv *domain.Server,
+	addonType AddonType,
+	response *ListResponse,
+) {
+	if !persist {
+		return
+	}
+	m.storeCachedAddonList(serverID, cacheKey, response)
+	_ = writePersistentAddonCache(addonDir, srv, addonType, response)
+}
+
+func (m *Manager) fetchAddonCatalogSnapshot(
+	ctx context.Context,
+	itemsToRefresh []scannedAddonFile,
+	loaders []string,
+	mcVersion string,
+) (addonCatalogSnapshot, error) {
+	snapshot := addonCatalogSnapshot{
+		modrinthCurrent: map[string]modrinthVersion{},
+		modrinthLatest:  map[string]modrinthVersion{},
+		curseMatches:    map[uint32]curseMatch{},
 	}
 
-	if len(itemsToRefresh) == 0 {
-		response := &ListResponse{AddonType: addonType, Items: cachedAddons}
-		sortAddons(response.Items)
-		if persist {
-			m.storeCachedAddonList(serverID, cacheKey, response)
-			_ = writePersistentAddonCache(addonDir, srv, addonType, response)
-		}
-		return response, nil
-	}
-
-	modrinthCurrent := map[string]modrinthVersion{}
-	modrinthLatest := map[string]modrinthVersion{}
-	curseMatches := map[uint32]curseMatch{}
-
+	var modrinthCurrentErr, modrinthLatestErr, curseErr error
 	var metadataWG sync.WaitGroup
 	metadataWG.Add(3)
 	go func() {
 		defer metadataWG.Done()
-		if result, err := m.modrinthVersionsFromHashes(ctx, itemsToRefresh); err == nil {
-			modrinthCurrent = result
+		res, err := m.modrinthVersionsFromHashes(ctx, itemsToRefresh)
+		if err != nil {
+			modrinthCurrentErr = err
+			return
 		}
+		snapshot.modrinthCurrent = res
 	}()
 	go func() {
 		defer metadataWG.Done()
-		if result, err := m.modrinthLatestFromHashes(ctx, itemsToRefresh, loaders, []string{srv.Version}); err == nil {
-			modrinthLatest = result
+		res, err := m.modrinthLatestFromHashes(ctx, itemsToRefresh, loaders, []string{mcVersion})
+		if err != nil {
+			modrinthLatestErr = err
+			return
 		}
+		snapshot.modrinthLatest = res
 	}()
 	go func() {
 		defer metadataWG.Done()
-		if result, err := m.curseForgeByFingerprints(ctx, itemsToRefresh); err == nil {
-			curseMatches = result
+		res, err := m.curseForgeByFingerprints(ctx, itemsToRefresh)
+		if err != nil {
+			curseErr = err
+			return
 		}
+		snapshot.curseMatches = res
 	}()
 	metadataWG.Wait()
-	if len(curseMatches) > 0 {
-		if err := m.enrichCurseForgeMatches(ctx, curseMatches); err != nil {
+
+	if err := ctx.Err(); err != nil {
+		return addonCatalogSnapshot{}, err
+	}
+
+	logCatalogLookupWarning("Modrinth current versions lookup failed", modrinthCurrentErr)
+	logCatalogLookupWarning("Modrinth latest versions lookup failed", modrinthLatestErr)
+	logCatalogLookupWarning("CurseForge fingerprint lookup failed", curseErr)
+	if modrinthCurrentErr != nil || modrinthLatestErr != nil || curseErr != nil {
+		snapshot.degraded = true
+	}
+
+	if len(snapshot.curseMatches) > 0 {
+		if err := m.enrichCurseForgeMatches(ctx, snapshot.curseMatches); err != nil {
+			snapshot.degraded = true
 			// Metadata enrichment must not hide an otherwise valid installed mod.
 			slog.Default().With("component", "addons").Warn("failed to load CurseForge mod metadata", "err", err)
 		}
 	}
 
-	modrinthIconCache := m.preloadModrinthIcons(ctx, modrinthCurrent)
+	snapshot.modrinthIconCache = m.preloadModrinthIcons(ctx, snapshot.modrinthCurrent)
+	return snapshot, nil
+}
 
-	addons := make([]Addon, 0, len(cachedAddons)+len(itemsToRefresh))
-	addons = append(addons, cachedAddons...)
-	for _, item := range itemsToRefresh {
-		_ = item.fullPath
-		addon := Addon{
-			ID:               item.fileName,
-			Name:             trimJarSuffix(item.fileName),
-			FileName:         item.fileName,
-			Path:             item.relPath,
-			Source:           AddonSourceManual,
-			Type:             addonType,
-			Status:           AddonStatusUnknownSource,
-			HashSHA1:         item.sha1,
-			HashSHA512:       item.sha512,
-			CurseFingerprint: item.fingerprint,
-			Size:             item.size,
-			ModifiedAt:       item.modifiedAt.UTC().Format(time.RFC3339Nano),
-			Disabled:         item.disabled,
-		}
+func logCatalogLookupWarning(msg string, err error) {
+	if err != nil {
+		slog.Default().With("component", "addons").Warn(msg, "err", err)
+	}
+}
 
-		provenanceEntry, hasProvenance := provenance.entryForItem(item)
-		_, hasModrinthMatch := modrinthCurrent[item.sha1]
-		_, hasCurseForgeMatch := curseMatches[item.fingerprint]
-		useModrinth := hasModrinthMatch
-		useCurseForge := !useModrinth && hasCurseForgeMatch
-		if hasProvenance {
-			useModrinth = provenanceEntry.Source == AddonSourceModrinth
-			useCurseForge = provenanceEntry.Source == AddonSourceCurseForge
-		}
-
-		if useModrinth && hasModrinthMatch {
-			current := modrinthCurrent[item.sha1]
-			addon.Source = AddonSourceModrinth
-			addon.Status = AddonStatusInstalled
-			addon.ProjectID = current.ProjectID
-			addon.ProjectName = current.ProjectTitle
-			addon.ProjectSlug = current.ProjectSlug
-			addon.ProjectURL = "https://modrinth.com/project/" + current.ProjectID
-			if current.ProjectID != "" {
-				addon.IconURL = modrinthIconCache[current.ProjectID]
-			}
-			addon.VersionID = current.VersionID
-			addon.VersionName = current.VersionName
-			addon.VersionLabel = current.VersionNumber
-			addon.ReleaseType = ReleaseType(current.VersionType)
-
-			if latest, hasLatest := modrinthLatest[item.sha1]; hasLatest && !item.disabled {
-				if latest.VersionID != "" && latest.VersionID != current.VersionID {
-					addon.Status = AddonStatusUpdateAvailable
-					addon.Latest = &AddonVersion{
-						VersionID:    latest.VersionID,
-						VersionName:  latest.VersionName,
-						VersionLabel: latest.VersionNumber,
-						ReleaseType:  ReleaseType(latest.VersionType),
-						PublishedAt:  latest.DatePublished,
-						DownloadURL:  latest.PrimaryFileURL(),
-						Filename:     latest.PrimaryFilename(),
-						Source:       AddonSourceModrinth,
-					}
-				}
-			}
-		} else if useCurseForge && hasCurseForgeMatch {
-			match := curseMatches[item.fingerprint]
-			modID := match.File.ModID
-			if modID == 0 {
-				modID = match.Mod.ID
-			}
-			addon.Source = AddonSourceCurseForge
-			addon.Status = AddonStatusInstalled
-			addon.ProjectID = strconv.FormatInt(modID, 10)
-			addon.ProjectName = match.Mod.Name
-			addon.ProjectSlug = match.Mod.Slug
-			addon.ProjectURL = match.Mod.Links.WebsiteURL
-			addon.IconURL = match.Mod.iconURL()
-			addon.VersionID = strconv.FormatInt(match.File.ID, 10)
-			addon.VersionName = match.File.DisplayName
-			addon.VersionLabel = match.File.FileName
-			addon.ReleaseType = mapCurseReleaseType(match.File.ReleaseType)
-
-			latest, deps := m.findLatestCurseFile(ctx, modID, srv.Version, srv.Loader)
-			if latest != nil && latest.ID != match.File.ID && !item.disabled {
-				addon.Status = AddonStatusUpdateAvailable
-				addon.Latest = &AddonVersion{
-					VersionID:    strconv.FormatInt(latest.ID, 10),
-					VersionName:  latest.DisplayName,
-					VersionLabel: latest.FileName,
-					ReleaseType:  mapCurseReleaseType(latest.ReleaseType),
-					PublishedAt:  latest.FileDate,
-					DownloadURL:  latest.DownloadURL,
-					Filename:     latest.FileName,
-					Source:       AddonSourceCurseForge,
-					FileID:       latest.ID,
-				}
-			}
-			addon.MissingDependencies = deps
-		} else if hasProvenance {
-			// Keep the recorded source even when the corresponding catalog is
-			// temporarily unavailable. Never silently switch to the other
-			// catalog for an explicitly installed artifact.
-			applyAddonProvenanceFallback(&addon, provenanceEntry)
-		}
-
-		addons = append(addons, addon)
+func (m *Manager) buildAddonEntry(
+	ctx context.Context,
+	item scannedAddonFile,
+	srv *domain.Server,
+	addonType AddonType,
+	provenance *addonProvenanceStore,
+	snapshot addonCatalogSnapshot,
+) Addon {
+	addon := Addon{
+		ID:               item.fileName,
+		Name:             trimJarSuffix(item.fileName),
+		FileName:         item.fileName,
+		Path:             item.relPath,
+		Source:           AddonSourceManual,
+		Type:             addonType,
+		Status:           AddonStatusUnknownSource,
+		HashSHA1:         item.sha1,
+		HashSHA512:       item.sha512,
+		CurseFingerprint: item.fingerprint,
+		Size:             item.size,
+		ModifiedAt:       item.modifiedAt.UTC().Format(time.RFC3339Nano),
+		Disabled:         item.disabled,
 	}
 
-	sortAddons(addons)
-
-	response := &ListResponse{AddonType: addonType, Items: addons}
-	if persist {
-		m.storeCachedAddonList(serverID, cacheKey, response)
-		_ = writePersistentAddonCache(addonDir, srv, addonType, response)
+	provenanceEntry, hasProvenance := provenance.entryForItem(item)
+	_, hasModrinthMatch := snapshot.modrinthCurrent[item.sha1]
+	_, hasCurseForgeMatch := snapshot.curseMatches[item.fingerprint]
+	useModrinth := hasModrinthMatch
+	useCurseForge := !useModrinth && hasCurseForgeMatch
+	if hasProvenance {
+		useModrinth = provenanceEntry.Source == AddonSourceModrinth
+		useCurseForge = provenanceEntry.Source == AddonSourceCurseForge
 	}
-	return response, nil
+
+	switch {
+	case useModrinth && hasModrinthMatch:
+		applyModrinthAddonMetadata(&addon, item, snapshot)
+	case useCurseForge && hasCurseForgeMatch:
+		m.applyCurseForgeAddonMetadata(ctx, &addon, item, srv, snapshot.curseMatches[item.fingerprint])
+	case hasProvenance:
+		// Keep the recorded source even when the corresponding catalog is
+		// temporarily unavailable. Never silently switch to the other
+		// catalog for an explicitly installed artifact.
+		applyAddonProvenanceFallback(&addon, provenanceEntry)
+	}
+	return addon
+}
+
+func applyModrinthAddonMetadata(addon *Addon, item scannedAddonFile, snapshot addonCatalogSnapshot) {
+	current := snapshot.modrinthCurrent[item.sha1]
+	addon.Source = AddonSourceModrinth
+	addon.Status = AddonStatusInstalled
+	addon.ProjectID = current.ProjectID
+	addon.ProjectName = current.ProjectTitle
+	addon.ProjectSlug = current.ProjectSlug
+	addon.ProjectURL = modrinthProjectBaseURL + current.ProjectID
+	if current.ProjectID != "" {
+		addon.IconURL = snapshot.modrinthIconCache[current.ProjectID]
+	}
+	addon.VersionID = current.VersionID
+	addon.VersionName = current.VersionName
+	addon.VersionLabel = current.VersionNumber
+	addon.ReleaseType = ReleaseType(current.VersionType)
+
+	if latest, hasLatest := snapshot.modrinthLatest[item.sha1]; hasLatest && !item.disabled {
+		if latest.VersionID != "" && latest.VersionID != current.VersionID {
+			addon.Status = AddonStatusUpdateAvailable
+			mapped := mapModrinthVersion(latest)
+			mapped.ReleaseType = ReleaseType(latest.VersionType)
+			addon.Latest = &mapped
+		}
+	}
+}
+
+func (m *Manager) applyCurseForgeAddonMetadata(
+	ctx context.Context,
+	addon *Addon,
+	item scannedAddonFile,
+	srv *domain.Server,
+	match curseMatch,
+) {
+	modID := match.resolvedModID()
+	addon.Source = AddonSourceCurseForge
+	addon.Status = AddonStatusInstalled
+	addon.ProjectID = strconv.FormatInt(modID, 10)
+	addon.ProjectName = match.Mod.Name
+	addon.ProjectSlug = match.Mod.Slug
+	addon.ProjectURL = match.Mod.Links.WebsiteURL
+	addon.IconURL = match.Mod.iconURL()
+	addon.VersionID = strconv.FormatInt(match.File.ID, 10)
+	addon.VersionName = match.File.DisplayName
+	addon.VersionLabel = match.File.FileName
+	addon.ReleaseType = mapCurseReleaseType(match.File.ReleaseType)
+
+	latest, deps := m.findLatestCurseFile(ctx, modID, srv.Version, srv.Loader)
+	if latest != nil && latest.ID != match.File.ID && !item.disabled {
+		addon.Status = AddonStatusUpdateAvailable
+		mapped := mapCurseFile(*latest)
+		addon.Latest = &mapped
+	}
+	addon.MissingDependencies = deps
 }
 
 func sortAddons(addons []Addon) {
@@ -381,17 +477,8 @@ func (m *Manager) SearchAddonsWithOptions(
 	}
 	query := strings.TrimSpace(req.Query)
 	source := strings.TrimSpace(req.Source)
-	offset := req.Offset
-	limit := req.Limit
-	if offset < 0 {
-		offset = 0
-	}
-	if limit <= 0 {
-		limit = 20
-	}
-	if limit > 50 {
-		limit = 50
-	}
+	offset := max(req.Offset, 0)
+	limit := clampSearchLimit(req.Limit)
 
 	targetVersion := strings.TrimSpace(req.GameVersion)
 	if targetVersion == "" {
@@ -406,44 +493,39 @@ func (m *Manager) SearchAddonsWithOptions(
 	hasMore := false
 
 	if allowModrinth {
-		items, modrinthHasMore, err := m.searchModrinth(
-			ctx,
-			query,
-			loaders,
-			targetVersion,
-			categories,
-			releaseTypes,
-			offset,
-			limit,
-		)
+		items, modrinthHasMore, err := m.searchModrinth(ctx, modrinthSearchParams{
+			Query:        query,
+			Loaders:      loaders,
+			MCVersion:    targetVersion,
+			Categories:   categories,
+			ReleaseTypes: releaseTypes,
+			Offset:       offset,
+			Limit:        limit,
+		})
 		if err == nil {
 			results = append(results, items...)
 			hasMore = hasMore || modrinthHasMore
+		} else {
+			slog.Default().With("component", "addons").Warn("Modrinth addon search failed", "query", query, "err", err)
+			if source == string(AddonSourceModrinth) {
+				return nil, err
+			}
 		}
 	}
 
 	if allowCurse {
-		items, curseHasMore, err := m.searchCurseForge(
-			ctx,
-			query,
-			targetVersion,
-			srv.Loader,
-			categories,
-			releaseTypes,
-			offset,
-			limit,
-		)
+		items, curseHasMore, err := m.searchCurseForge(ctx, curseSearchParams{
+			Query:        query,
+			MCVersion:    targetVersion,
+			Loader:       srv.Loader,
+			Categories:   categories,
+			ReleaseTypes: releaseTypes,
+			Offset:       offset,
+			Limit:        limit,
+		})
 		if err != nil {
-			if errors.Is(err, errCurseForgeKeyMissing) && allowModrinth {
-				// Keep Modrinth results working even when CurseForge is not configured.
-			} else if errors.Is(err, errCurseForgeKeyMissing) {
-				return nil, err
-			} else if source == string(AddonSourceCurseForge) {
-				return nil, err
-			} else {
-				// Mixed searches may still return results from Modrinth, but do not
-				// hide CurseForge API/query failures from server logs.
-				slog.Default().With("component", "addons").Warn("CurseForge addon search failed", "query", query, "err", err)
+			if handleErr := handleCurseSearchError(err, allowModrinth, source, query); handleErr != nil {
+				return nil, handleErr
 			}
 		} else {
 			results = append(results, items...)
@@ -455,12 +537,33 @@ func (m *Manager) SearchAddonsWithOptions(
 	if !hasMore {
 		nextOffset = offset + len(results)
 	}
+	return &SearchResponse{Items: results, HasMore: hasMore, NextOffset: nextOffset}, nil
+}
 
-	return &SearchResponse{
-		Items:      results,
-		HasMore:    hasMore,
-		NextOffset: nextOffset,
-	}, nil
+func clampSearchLimit(limit int) int {
+	if limit <= 0 {
+		return 20
+	}
+	if limit > 50 {
+		return 50
+	}
+	return limit
+}
+
+func handleCurseSearchError(err error, allowModrinth bool, source, query string) error {
+	if errors.Is(err, errCurseForgeKeyMissing) {
+		if allowModrinth {
+			return nil
+		}
+		return err
+	}
+	if source == string(AddonSourceCurseForge) {
+		return err
+	}
+	// Mixed searches may still return results from Modrinth, but do not
+	// hide CurseForge API/query failures from server logs.
+	slog.Default().With("component", "addons").Warn("CurseForge addon search failed", "query", query, "err", err)
+	return nil
 }
 
 func (m *Manager) ListAddonCategories(
@@ -478,22 +581,13 @@ func (m *Manager) ListAddonCategories(
 		resolvedSource = AddonSourceModrinth
 	}
 	if resolvedSource != AddonSourceModrinth && resolvedSource != AddonSourceCurseForge {
-		return nil, fmt.Errorf("unsupported source: %s", resolvedSource)
+		return nil, fmt.Errorf(errUnsupportedSourceFmt, resolvedSource)
 	}
 
 	cacheKey := fmt.Sprintf("%s:%s:%s", resolvedSource, addonType, strings.ToLower(strings.TrimSpace(srv.Loader)))
-	m.categoryCacheMu.Lock()
-	if m.categoryCache != nil {
-		if cached, ok := m.categoryCache[cacheKey]; ok && time.Now().Before(cached.expiresAt) {
-			copied := append([]AddonCategory(nil), cached.categories...)
-			m.categoryCacheMu.Unlock()
-			return &CategoriesResponse{
-				Source:     resolvedSource,
-				Categories: copied,
-			}, nil
-		}
+	if cached, ok := m.getCachedCategories(cacheKey); ok {
+		return &CategoriesResponse{Source: resolvedSource, Categories: cached}, nil
 	}
-	m.categoryCacheMu.Unlock()
 
 	var categories []AddonCategory
 	switch resolvedSource {
@@ -506,7 +600,26 @@ func (m *Manager) ListAddonCategories(
 		return nil, err
 	}
 
+	m.storeCachedCategories(cacheKey, categories)
+	return &CategoriesResponse{Source: resolvedSource, Categories: categories}, nil
+}
+
+func (m *Manager) getCachedCategories(cacheKey string) ([]AddonCategory, bool) {
 	m.categoryCacheMu.Lock()
+	defer m.categoryCacheMu.Unlock()
+	if m.categoryCache == nil {
+		return nil, false
+	}
+	cached, ok := m.categoryCache[cacheKey]
+	if !ok || !time.Now().Before(cached.expiresAt) {
+		return nil, false
+	}
+	return append([]AddonCategory(nil), cached.categories...), true
+}
+
+func (m *Manager) storeCachedCategories(cacheKey string, categories []AddonCategory) {
+	m.categoryCacheMu.Lock()
+	defer m.categoryCacheMu.Unlock()
 	if m.categoryCache == nil {
 		m.categoryCache = make(map[string]categoryCacheEntry)
 	}
@@ -514,12 +627,6 @@ func (m *Manager) ListAddonCategories(
 		expiresAt:  time.Now().Add(30 * time.Minute),
 		categories: append([]AddonCategory(nil), categories...),
 	}
-	m.categoryCacheMu.Unlock()
-
-	return &CategoriesResponse{
-		Source:     resolvedSource,
-		Categories: categories,
-	}, nil
 }
 
 func (m *Manager) ListAddonVersions(
@@ -532,7 +639,7 @@ func (m *Manager) ListAddonVersions(
 		return nil, err
 	}
 	if strings.TrimSpace(req.ProjectID) == "" {
-		return nil, fmt.Errorf("projectId is required")
+		return nil, fmt.Errorf(errProjectIDRequired)
 	}
 
 	targetVersion := strings.TrimSpace(req.GameVersion)
@@ -564,7 +671,7 @@ func (m *Manager) ListAddonVersions(
 		)
 		return &VersionsResponse{Versions: mapped}, nil
 	default:
-		return nil, fmt.Errorf("unsupported source: %s", req.Source)
+		return nil, fmt.Errorf(errUnsupportedSourceFmt, req.Source)
 	}
 }
 
@@ -573,11 +680,11 @@ func (m *Manager) InstallAddon(ctx context.Context, serverID string, req Install
 	if err != nil {
 		return err
 	}
-	if srv.Status != "STOPPED" {
-		return fmt.Errorf("server must be stopped to modify addons")
+	if srv.Status != statusStopped {
+		return fmt.Errorf(errServerMustBeStopped)
 	}
 	if req.ProjectID == "" {
-		return fmt.Errorf("projectId is required")
+		return fmt.Errorf(errProjectIDRequired)
 	}
 
 	source := req.Source
@@ -588,76 +695,102 @@ func (m *Manager) InstallAddon(ctx context.Context, serverID string, req Install
 
 	switch source {
 	case AddonSourceModrinth:
-		root, dependencies, err := m.resolveModrinthAddonGraph(
-			ctx,
-			req.ProjectID,
-			req.VersionID,
-			loaders,
-			srv.Version,
-			req.IncludeDependencies,
-		)
-		if err != nil {
-			return err
-		}
-		if root.modrinth == nil {
-			return fmt.Errorf("resolved Modrinth version is missing catalog data")
-		}
-		if err := m.downloadModrinthFile(ctx, addonDir, *root.modrinth, root.ProjectID); err != nil {
-			return err
-		}
-		if req.IncludeDependencies {
-			for _, dependency := range dependencies {
-				if dependency.modrinth == nil {
-					return fmt.Errorf("resolved Modrinth dependency %s is missing catalog data", dependency.ProjectID)
-				}
-				if err := m.downloadModrinthFile(ctx, addonDir, *dependency.modrinth, dependency.ProjectID); err != nil {
-					return fmt.Errorf("failed to download Modrinth dependency %s: %w", dependency.ProjectID, err)
-				}
-			}
-		}
-		return nil
+		return m.installModrinthAddon(ctx, addonDir, loaders, srv.Version, req)
 	case AddonSourceCurseForge:
-		if strings.TrimSpace(m.resolveCurseForgeAPIKey()) == "" {
-			return errCurseForgeKeyMissing
-		}
-		root, dependencies, err := m.resolveCurseForgeAddonGraph(
-			ctx,
-			req.ProjectID,
-			req.FileID,
-			srv.Version,
-			srv.Loader,
-			req.IncludeDependencies,
-		)
-		if err != nil {
-			return err
-		}
-		if root.curseForge == nil {
-			return fmt.Errorf("resolved CurseForge file is missing catalog data")
-		}
-		if err := m.downloadCurseForgeFile(ctx, addonDir, *root.curseForge); err != nil {
-			return err
-		}
-		if req.IncludeDependencies {
-			for _, dependency := range dependencies {
-				if dependency.curseForge == nil {
-					return fmt.Errorf("resolved CurseForge dependency %s is missing catalog data", dependency.ProjectID)
-				}
-				if err := m.downloadCurseForgeFile(ctx, addonDir, *dependency.curseForge); err != nil {
-					return fmt.Errorf("failed to download CurseForge dependency %s: %w", dependency.ProjectID, err)
-				}
-			}
-		}
-		return nil
+		return m.installCurseForgeAddon(ctx, addonDir, srv.Version, srv.Loader, req)
 	default:
-		return fmt.Errorf("unsupported source: %s", source)
+		return fmt.Errorf(errUnsupportedSourceFmt, source)
 	}
+}
+
+func (m *Manager) installModrinthAddon(
+	ctx context.Context,
+	addonDir string,
+	loaders []string,
+	mcVersion string,
+	req InstallRequest,
+) error {
+	root, dependencies, err := m.resolveModrinthAddonGraph(
+		ctx,
+		req.ProjectID,
+		req.VersionID,
+		loaders,
+		mcVersion,
+		req.IncludeDependencies,
+	)
+	if err != nil {
+		return err
+	}
+	if root.modrinth == nil {
+		return fmt.Errorf("resolved Modrinth version is missing catalog data")
+	}
+	if err := m.downloadModrinthFile(ctx, addonDir, *root.modrinth, root.ProjectID); err != nil {
+		return err
+	}
+	if !req.IncludeDependencies {
+		return nil
+	}
+	for _, dependency := range dependencies {
+		if dependency.modrinth == nil {
+			return fmt.Errorf("resolved Modrinth dependency %s is missing catalog data", dependency.ProjectID)
+		}
+		if err := m.downloadModrinthFile(ctx, addonDir, *dependency.modrinth, dependency.ProjectID); err != nil {
+			return fmt.Errorf("failed to download Modrinth dependency %s: %w", dependency.ProjectID, err)
+		}
+	}
+	return nil
+}
+
+func (m *Manager) installCurseForgeAddon(
+	ctx context.Context,
+	addonDir,
+	mcVersion,
+	loader string,
+	req InstallRequest,
+) error {
+	if m.resolveCurseForgeAPIKey() == "" {
+		return errCurseForgeKeyMissing
+	}
+	root, dependencies, err := m.resolveCurseForgeAddonGraph(
+		ctx,
+		req.ProjectID,
+		req.FileID,
+		mcVersion,
+		loader,
+		req.IncludeDependencies,
+	)
+	if err != nil {
+		return err
+	}
+	if root.curseForge == nil {
+		return fmt.Errorf("resolved CurseForge file is missing catalog data")
+	}
+	if err := m.downloadCurseForgeFile(ctx, addonDir, *root.curseForge); err != nil {
+		return err
+	}
+	if !req.IncludeDependencies {
+		return nil
+	}
+	for _, dependency := range dependencies {
+		if dependency.curseForge == nil {
+			return fmt.Errorf("resolved CurseForge dependency %s is missing catalog data", dependency.ProjectID)
+		}
+		if err := m.downloadCurseForgeFile(ctx, addonDir, *dependency.curseForge); err != nil {
+			return fmt.Errorf("failed to download CurseForge dependency %s: %w", dependency.ProjectID, err)
+		}
+	}
+	return nil
 }
 
 func (m *Manager) downloadModrinthFile(ctx context.Context, addonDir string, version modrinthVersion, fallbackProjectID string) error {
 	fileURL := version.PrimaryFileURL()
-	fileName := version.PrimaryFilename()
-	if fileURL == "" || fileName == "" {
+	rawFileName := version.PrimaryFilename()
+	if fileURL == "" || strings.TrimSpace(rawFileName) == "" {
 		return fmt.Errorf("Modrinth version does not provide a downloadable file")
+	}
+	fileName, err := safeAddonFileName(rawFileName)
+	if err != nil {
+		return fmt.Errorf("unsafe Modrinth addon filename %q: %w", rawFileName, err)
 	}
 	if err := m.downloadToFile(ctx, fileURL, filepath.Join(addonDir, fileName), nil); err != nil {
 		return err
@@ -680,9 +813,12 @@ func (m *Manager) downloadCurseForgeFile(ctx context.Context, addonDir string, f
 	if strings.TrimSpace(file.FileName) == "" {
 		return fmt.Errorf("CurseForge file has no filename")
 	}
+	fileName, err := safeAddonFileName(file.FileName)
+	if err != nil {
+		return fmt.Errorf("unsafe CurseForge addon filename %q: %w", file.FileName, err)
+	}
 	downloadURL := file.DownloadURL
 	if downloadURL == "" {
-		var err error
 		downloadURL, err = m.getCurseFileDownloadURL(ctx, file.ModID, file.ID)
 		if err != nil {
 			return err
@@ -691,16 +827,16 @@ func (m *Manager) downloadCurseForgeFile(ctx context.Context, addonDir string, f
 	if strings.TrimSpace(downloadURL) == "" {
 		return fmt.Errorf("CurseForge file has no download url")
 	}
-	if err := m.downloadToFile(ctx, downloadURL, filepath.Join(addonDir, file.FileName), map[string]string{"x-api-key": m.resolveCurseForgeAPIKey()}); err != nil {
+	if err := m.downloadToFile(ctx, downloadURL, filepath.Join(addonDir, fileName), m.curseForgeHeaders()); err != nil {
 		return err
 	}
-	if err := m.recordAddonProvenance(addonDir, file.FileName, addonProvenanceEntry{
+	if err := m.recordAddonProvenance(addonDir, fileName, addonProvenanceEntry{
 		Source:    AddonSourceCurseForge,
 		ProjectID: strconv.FormatInt(file.ModID, 10),
 		VersionID: strconv.FormatInt(file.ID, 10),
 		FileID:    file.ID,
 	}); err != nil {
-		return fmt.Errorf("failed to record CurseForge provenance for %s: %w", file.FileName, err)
+		return fmt.Errorf("failed to record CurseForge provenance for %s: %w", fileName, err)
 	}
 	return nil
 }
@@ -710,14 +846,17 @@ func (m *Manager) DeleteAddon(serverID, addonID string) error {
 	if err != nil {
 		return err
 	}
-	if srv.Status != "STOPPED" {
-		return fmt.Errorf("server must be stopped to modify addons")
+	if srv.Status != statusStopped {
+		return fmt.Errorf(errServerMustBeStopped)
 	}
 	if strings.TrimSpace(addonID) == "" {
-		return fmt.Errorf("addon id is required")
+		return fmt.Errorf(errAddonIDRequired)
 	}
 
-	base := normalizeAddonFileName(addonID)
+	base, err := safeAddonFileName(addonID)
+	if err != nil {
+		return err
+	}
 	target := filepath.Join(addonDir, base)
 	if err := os.Remove(target); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -737,14 +876,17 @@ func (m *Manager) SetAddonDisabled(serverID, addonID string, disabled bool) erro
 	if err != nil {
 		return err
 	}
-	if srv.Status != "STOPPED" {
-		return fmt.Errorf("server must be stopped to modify addons")
+	if srv.Status != statusStopped {
+		return fmt.Errorf(errServerMustBeStopped)
 	}
 	if strings.TrimSpace(addonID) == "" {
-		return fmt.Errorf("addon id is required")
+		return fmt.Errorf(errAddonIDRequired)
 	}
 
-	base := normalizeAddonFileName(addonID)
+	base, err := safeAddonFileName(addonID)
+	if err != nil {
+		return err
+	}
 	currentDisabled := isAddonDisabledFile(base)
 	if currentDisabled == disabled {
 		return nil
@@ -792,39 +934,38 @@ func (m *Manager) UpdateAddon(ctx context.Context, serverID, addonID string, inc
 	if addon.Status != AddonStatusUpdateAvailable || addon.Latest == nil {
 		return fmt.Errorf("addon does not have an update available")
 	}
-	if addon.Source == AddonSourceModrinth {
-		if err := m.InstallAddon(ctx, serverID, InstallRequest{
+
+	var req InstallRequest
+	switch addon.Source {
+	case AddonSourceModrinth:
+		req = InstallRequest{
 			Source:              AddonSourceModrinth,
 			ProjectID:           addon.ProjectID,
 			VersionID:           addon.Latest.VersionID,
 			IncludeDependencies: includeDependencies,
-		}); err != nil {
-			return err
 		}
-		if addon.Latest.Filename != "" &&
-			addon.FileName != "" &&
-			addon.Latest.Filename != addon.FileName {
-			_ = m.DeleteAddon(serverID, addon.FileName)
-		}
-		return nil
-	}
-	if addon.Source == AddonSourceCurseForge {
-		if err := m.InstallAddon(ctx, serverID, InstallRequest{
+	case AddonSourceCurseForge:
+		req = InstallRequest{
 			Source:              AddonSourceCurseForge,
 			ProjectID:           addon.ProjectID,
 			FileID:              addon.Latest.FileID,
 			IncludeDependencies: includeDependencies,
-		}); err != nil {
-			return err
 		}
-		if addon.Latest.Filename != "" &&
-			addon.FileName != "" &&
-			addon.Latest.Filename != addon.FileName {
-			_ = m.DeleteAddon(serverID, addon.FileName)
-		}
-		return nil
+	default:
+		return fmt.Errorf("unsupported addon source for update")
 	}
-	return fmt.Errorf("unsupported addon source for update")
+
+	if err := m.InstallAddon(ctx, serverID, req); err != nil {
+		return err
+	}
+	m.removeReplacedAddonFile(serverID, addon.Latest.Filename, addon.FileName)
+	return nil
+}
+
+func (m *Manager) removeReplacedAddonFile(serverID, newFileName, oldFileName string) {
+	if newFileName != "" && oldFileName != "" && newFileName != oldFileName {
+		_ = m.DeleteAddon(serverID, oldFileName)
+	}
 }
 
 func (m *Manager) UpdateAllAddons(ctx context.Context, serverID string, includeDependencies bool) (*UpdateAllResult, error) {
@@ -926,6 +1067,18 @@ func normalizeAddonFileName(addonID string) string {
 		return base
 	}
 	return base + ".jar"
+}
+
+func safeAddonFileName(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "." || trimmed == ".." || strings.ContainsAny(trimmed, "/\\") {
+		return "", fmt.Errorf("invalid addon filename %q", raw)
+	}
+	base := normalizeAddonFileName(trimmed)
+	if base == "." || base == ".." || base == ".jar" || filepath.Base(base) != base {
+		return "", fmt.Errorf("invalid addon filename %q", raw)
+	}
+	return base, nil
 }
 
 func computeJarMetadata(path string) (sha1Hash string, sha512Hash string, fingerprint uint32, err error) {

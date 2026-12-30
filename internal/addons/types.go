@@ -44,12 +44,10 @@ const (
 )
 
 type Dependency struct {
-	ProjectID   string `json:"projectId"`
-	FileID      int64  `json:"fileId,omitempty"`
-	Name        string `json:"name,omitempty"`
-	Required    bool   `json:"required"`
-	Source      string `json:"source"`
-	Description string `json:"description,omitempty"`
+	ProjectID string `json:"projectId"`
+	FileID    int64  `json:"fileId,omitempty"`
+	Required  bool   `json:"required"`
+	Source    string `json:"source"`
 }
 
 type AddonVersion struct {

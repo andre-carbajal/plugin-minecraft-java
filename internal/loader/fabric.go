@@ -2,12 +2,7 @@ package loader
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
-	"github.com/andre-carbajal/plugin-minecraft-java/internal/domain"
-	"net/http"
-	"os"
 	"path/filepath"
 	"slices"
 )
@@ -28,22 +23,25 @@ type FabricInstallerVersion struct {
 	Stable  bool   `json:"stable"`
 }
 
-type FabricLoader struct{ Context context.Context }
+type FabricLoader struct{}
 
 func NewFabricLoader() *FabricLoader {
 	return &FabricLoader{}
 }
 
-func (l *FabricLoader) GetSupportedVersions(options LoaderOptions) ([]string, error) {
-	return l.getGameVersions(options.IncludeUnstable)
+func (l *FabricLoader) GetSupportedVersions(ctx context.Context, options LoaderOptions) ([]string, error) {
+	return l.getGameVersions(ctx, options.IncludeUnstable)
 }
 
-func (l *FabricLoader) GetMetadata(options LoaderOptions) (*LoaderMetadata, error) {
-	gameVersions, err := l.getGameVersions(options.IncludeUnstable)
+func (l *FabricLoader) GetMetadata(ctx context.Context, options LoaderOptions) (*LoaderMetadata, error) {
+	gameVersions, err := l.getGameVersions(ctx, options.IncludeUnstable)
 	if err != nil {
 		return nil, err
 	}
-	loaderVersions, _ := l.getLoaderVersions()
+	loaderVersions, err := l.getLoaderVersions(ctx)
+	if err != nil {
+		return nil, err
+	}
 	metadata := &LoaderMetadata{
 		MinecraftVersions: gameVersions,
 		LoaderVersions:    loaderVersions,
@@ -54,34 +52,24 @@ func (l *FabricLoader) GetMetadata(options LoaderOptions) (*LoaderMetadata, erro
 	return metadata, nil
 }
 
-func (l *FabricLoader) Load(options LoaderOptions, destDir string, progressChan chan<- domain.ProgressEvent) (string, error) {
-	versionID := options.MCVersion
-	if versionID == "" {
-		versions, err := l.getGameVersions(options.IncludeUnstable)
-		if err != nil || len(versions) == 0 {
-			return "", fmt.Errorf("error getting Fabric versions: %w", err)
-		}
-		versionID = versions[0]
-	}
-	if progressChan != nil {
-		progressChan <- domain.ProgressEvent{Message: fmt.Sprintf("Searching for version %s...", versionID)}
-	}
-
-	gameVersions, err := l.getGameVersions(options.IncludeUnstable)
+func (l *FabricLoader) Load(ctx context.Context, options LoaderOptions, destDir string) (string, error) {
+	gameVersions, err := l.getGameVersions(ctx, options.IncludeUnstable)
 	if err != nil {
 		return "", fmt.Errorf("error getting Fabric versions: %w", err)
 	}
 
-	versionExists := slices.Contains(gameVersions, versionID)
-
-	if !versionExists {
+	versionID := options.MCVersion
+	if versionID == "" {
+		if len(gameVersions) == 0 {
+			return "", fmt.Errorf("no versions found for Fabric")
+		}
+		versionID = gameVersions[0]
+	}
+	if !slices.Contains(gameVersions, versionID) {
 		return "", fmt.Errorf("version %s not found in Fabric", versionID)
 	}
 
-	if progressChan != nil {
-		progressChan <- domain.ProgressEvent{Message: "Getting loader versions..."}
-	}
-	loaderVersions, err := l.getLoaderVersions()
+	loaderVersions, err := l.getLoaderVersions(ctx)
 	if err != nil {
 		return "", fmt.Errorf("error getting Fabric loader versions: %w", err)
 	}
@@ -93,49 +81,27 @@ func (l *FabricLoader) Load(options LoaderOptions, destDir string, progressChan 
 		latestLoaderVersion = options.LoaderVersion
 	}
 
-	if progressChan != nil {
-		progressChan <- domain.ProgressEvent{Message: "Getting latest installer version..."}
-	}
-	installerVersion, err := l.getLatestInstallerVersion()
-	if err != nil {
-		return "", fmt.Errorf("error getting latest installer version: %w", err)
-	}
-	if options.InstallerVersion != "" {
-		installerVersion = options.InstallerVersion
+	installerVersion := options.InstallerVersion
+	if installerVersion == "" {
+		installerVersion, err = l.getLatestInstallerVersion(ctx)
+		if err != nil {
+			return "", fmt.Errorf("error getting latest installer version: %w", err)
+		}
 	}
 
 	downloadURL := fmt.Sprintf("%sloader/%s/%s/%s/server/jar",
 		FabricAPIURL, versionID, latestLoaderVersion, installerVersion)
 
-	finalPath := filepath.Join(destDir, "server.jar")
-	if progressChan != nil {
-		progressChan <- domain.ProgressEvent{Message: fmt.Sprintf("Downloading Fabric server.jar from: %s", downloadURL)}
-	}
-
-	err = l.downloadFile(downloadURL, finalPath, progressChan)
-	if err != nil {
+	finalPath := filepath.Join(destDir, serverJarFilename)
+	if err := downloadLoaderFile(ctx, downloadURL, finalPath); err != nil {
 		return "", err
-	}
-
-	if progressChan != nil {
-		progressChan <- domain.ProgressEvent{Message: "Installation completed.", Progress: 100}
 	}
 	return versionID, nil
 }
 
-func (l *FabricLoader) getGameVersions(includeUnstable bool) ([]string, error) {
-	resp, err := requestGet(l.Context, FabricAPIURL+"game")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("API responded with status %d", resp.StatusCode)
-	}
-
+func (l *FabricLoader) getGameVersions(ctx context.Context, includeUnstable bool) ([]string, error) {
 	var versions []FabricGameVersion
-	if err := json.NewDecoder(resp.Body).Decode(&versions); err != nil {
+	if err := fetchJSON(ctx, FabricAPIURL+"game", &versions); err != nil {
 		return nil, err
 	}
 
@@ -145,47 +111,25 @@ func (l *FabricLoader) getGameVersions(includeUnstable bool) ([]string, error) {
 			stableVersions = append(stableVersions, v.Version)
 		}
 	}
-
 	return stableVersions, nil
 }
 
-func (l *FabricLoader) getLoaderVersions() ([]string, error) {
-	resp, err := requestGet(l.Context, FabricAPIURL+"loader")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("API responded with status %d", resp.StatusCode)
-	}
-
+func (l *FabricLoader) getLoaderVersions(ctx context.Context) ([]string, error) {
 	var versions []FabricLoaderVersion
-	if err := json.NewDecoder(resp.Body).Decode(&versions); err != nil {
+	if err := fetchJSON(ctx, FabricAPIURL+"loader", &versions); err != nil {
 		return nil, err
 	}
 
-	var loaderVersions []string
+	loaderVersions := make([]string, 0, len(versions))
 	for _, v := range versions {
 		loaderVersions = append(loaderVersions, v.Version)
 	}
-
 	return loaderVersions, nil
 }
 
-func (l *FabricLoader) getLatestInstallerVersion() (string, error) {
-	resp, err := requestGet(l.Context, FabricAPIURL+"installer")
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("API responded with status %d", resp.StatusCode)
-	}
-
+func (l *FabricLoader) getLatestInstallerVersion(ctx context.Context) (string, error) {
 	var versions []FabricInstallerVersion
-	if err := json.NewDecoder(resp.Body).Decode(&versions); err != nil {
+	if err := fetchJSON(ctx, FabricAPIURL+"installer", &versions); err != nil {
 		return "", err
 	}
 
@@ -194,38 +138,5 @@ func (l *FabricLoader) getLatestInstallerVersion() (string, error) {
 			return v.Version, nil
 		}
 	}
-
 	return "", fmt.Errorf("no stable installer version found")
-}
-
-func (l *FabricLoader) downloadFile(url string, dest string, progressChan chan<- domain.ProgressEvent) error {
-	out, err := os.Create(dest)
-	if err != nil {
-		return err
-	}
-	defer out.Close()
-
-	resp, err := requestGet(l.Context, url)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("error downloading file: status %d", resp.StatusCode)
-	}
-
-	if progressChan != nil {
-		progressChan <- domain.ProgressEvent{Message: "Starting download..."}
-	}
-
-	progressReader := &ProgressReader{
-		Reader:       resp.Body,
-		Total:        resp.ContentLength,
-		ProgressChan: progressChan,
-		Message:      "Downloading Fabric server.jar",
-	}
-
-	_, err = io.Copy(out, progressReader)
-	return err
 }

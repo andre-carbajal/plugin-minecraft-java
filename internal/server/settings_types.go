@@ -8,6 +8,12 @@ import (
 	"github.com/andre-carbajal/plugin-minecraft-java/internal/jvm"
 )
 
+const (
+	MinServerNameLength = 3
+	MinServerRAMMB      = 512
+	MaxServerRAMMB      = 262144
+)
+
 var validGameModes = map[string]bool{
 	"survival":  true,
 	"creative":  true,
@@ -46,16 +52,32 @@ type ServerSettings struct {
 	SimulationDistance  int    `json:"simulationDistance"`
 }
 
-func validateSettings(next ServerSettings) error {
-	name := strings.TrimSpace(next.Name)
+// ValidateServerName checks that a configured server name meets length rules.
+func ValidateServerName(raw string) error {
+	name := strings.TrimSpace(raw)
 	if name == "" {
 		return fmt.Errorf("name is required")
 	}
-	if len([]rune(name)) < 3 {
-		return fmt.Errorf("server name must be at least 3 characters")
+	if len([]rune(name)) < MinServerNameLength {
+		return fmt.Errorf("server name must be at least %d characters", MinServerNameLength)
 	}
-	if next.RAM < 512 || next.RAM > 262144 {
-		return fmt.Errorf("ram must be between 512 and 262144 MB")
+	return nil
+}
+
+// ValidateServerRAM checks that configured memory stays within supported bounds.
+func ValidateServerRAM(ram int) error {
+	if ram < MinServerRAMMB || ram > MaxServerRAMMB {
+		return fmt.Errorf("ram must be between %d and %d MB", MinServerRAMMB, MaxServerRAMMB)
+	}
+	return nil
+}
+
+func validateSettings(next ServerSettings) error {
+	if err := ValidateServerName(next.Name); err != nil {
+		return err
+	}
+	if err := ValidateServerRAM(next.RAM); err != nil {
+		return err
 	}
 	if !jvm.IsSupportedJavaVersion(next.JavaVersion) {
 		return fmt.Errorf("invalid java version")
@@ -72,7 +94,6 @@ func validateSettings(next ServerSettings) error {
 	if next.SpawnProtection < 0 {
 		return fmt.Errorf("spawn-protection must be greater than or equal to 0")
 	}
-
 	if next.MaxPlayers < 1 || next.MaxPlayers > 1000 {
 		return fmt.Errorf("max-players must be between 1 and 1000")
 	}

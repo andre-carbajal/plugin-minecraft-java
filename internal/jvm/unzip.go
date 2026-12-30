@@ -3,10 +3,7 @@ package jvm
 import (
 	"archive/zip"
 	"fmt"
-	"io"
 	"os"
-	"path/filepath"
-	"strings"
 )
 
 func Unzip(src, dest string) error {
@@ -17,40 +14,32 @@ func Unzip(src, dest string) error {
 	defer r.Close()
 
 	for _, f := range r.File {
-		fpath := filepath.Join(dest, f.Name)
-
-		if !strings.HasPrefix(fpath, filepath.Clean(dest)+string(os.PathSeparator)) {
-			return fmt.Errorf("illegal zip file: %s", fpath)
-		}
-
-		if f.FileInfo().IsDir() {
-			os.MkdirAll(fpath, os.ModePerm)
-			continue
-		}
-
-		if err = os.MkdirAll(filepath.Dir(fpath), os.ModePerm); err != nil {
-			return err
-		}
-
-		outFile, err := os.OpenFile(fpath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, f.Mode())
-		if err != nil {
-			return err
-		}
-
-		rc, err := f.Open()
-		if err != nil {
-			outFile.Close()
-			return err
-		}
-
-		_, err = io.Copy(outFile, rc)
-
-		outFile.Close()
-		rc.Close()
-
-		if err != nil {
+		if err := extractZipEntry(f, dest); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func extractZipEntry(f *zip.File, dest string) error {
+	if f.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("symlink entries are not allowed in zip archive: %s", f.Name)
+	}
+	fpath, err := safeArchiveTarget(dest, f.Name)
+	if err != nil {
+		return err
+	}
+	if f.FileInfo().IsDir() {
+		return os.MkdirAll(fpath, 0755)
+	}
+	rc, err := f.Open()
+	if err != nil {
+		return err
+	}
+	err = writeArchiveFile(fpath, archiveFileMode(f.Mode()), rc)
+	closeErr := rc.Close()
+	if err != nil {
+		return err
+	}
+	return closeErr
 }

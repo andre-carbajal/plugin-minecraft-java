@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -15,11 +16,17 @@ func (roundTrip loaderRoundTripper) RoundTrip(request *http.Request) (*http.Resp
 	return roundTrip(request)
 }
 
+var loaderHTTPFixtureMu sync.Mutex
+
 func useLoaderHTTPFixture(t *testing.T, roundTrip loaderRoundTripper) {
 	t.Helper()
+	loaderHTTPFixtureMu.Lock()
 	previous := http.DefaultTransport
 	http.DefaultTransport = roundTrip
-	t.Cleanup(func() { http.DefaultTransport = previous })
+	t.Cleanup(func() {
+		http.DefaultTransport = previous
+		loaderHTTPFixtureMu.Unlock()
+	})
 }
 
 func loaderJSONResponse(request *http.Request, body string) *http.Response {
@@ -43,7 +50,7 @@ func TestFabricProviderMetadataUsesItsVersionEndpoints(t *testing.T) {
 		}
 	})
 
-	metadata, err := (&FabricLoader{Context: context.Background()}).GetMetadata(LoaderOptions{})
+	metadata, err := (&FabricLoader{}).GetMetadata(context.Background(), LoaderOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +74,7 @@ func TestForgeProviderMetadataUsesOfficialPromotionsAndMavenMetadata(t *testing.
 		}
 	})
 
-	metadata, err := (&ForgeLoader{Context: context.Background()}).GetMetadata(LoaderOptions{MCVersion: "1.21.10"})
+	metadata, err := (&ForgeLoader{}).GetMetadata(context.Background(), LoaderOptions{MCVersion: "1.21.10"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,9 +105,9 @@ func TestForgeLoadUsesCanonicalMavenVersionForFullAndShortSelections(t *testing.
 				}
 			})
 
-			_, err := (&ForgeLoader{Context: context.Background()}).Load(LoaderOptions{
-				Context: context.Background(), MCVersion: "26.3", LoaderVersion: selected,
-			}, t.TempDir(), nil)
+			_, err := (&ForgeLoader{}).Load(context.Background(), LoaderOptions{
+				MCVersion: "26.3", LoaderVersion: selected,
+			}, t.TempDir())
 			if err == nil || !strings.Contains(err.Error(), "absolute Java path is required") {
 				t.Fatalf("expected fixture to stop before running the installer, got %v", err)
 			}
@@ -123,9 +130,9 @@ func TestForgeLoadRejectsUnadvertisedLoaderVersion(t *testing.T) {
 		}
 	})
 
-	_, err := (&ForgeLoader{Context: context.Background()}).Load(LoaderOptions{
-		Context: context.Background(), MCVersion: "26.3", LoaderVersion: "66.9.9",
-	}, t.TempDir(), nil)
+	_, err := (&ForgeLoader{}).Load(context.Background(), LoaderOptions{
+		MCVersion: "26.3", LoaderVersion: "66.9.9",
+	}, t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), "invalid Forge loader version") {
 		t.Fatalf("expected unadvertised Forge loader version to be rejected, got %v", err)
 	}

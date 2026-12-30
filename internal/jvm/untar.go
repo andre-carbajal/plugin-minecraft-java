@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
-	"strings"
 )
 
 func Untar(src, dest string) error {
@@ -24,45 +22,35 @@ func Untar(src, dest string) error {
 	defer gzr.Close()
 
 	tr := tar.NewReader(gzr)
-
 	for {
 		header, err := tr.Next()
 		if err == io.EOF {
-			break
+			return nil
 		}
 		if err != nil {
 			return err
 		}
-
-		target := filepath.Join(dest, header.Name)
-
-		if !strings.HasPrefix(target, filepath.Clean(dest)+string(os.PathSeparator)) {
-			return fmt.Errorf("illegal tar file: %s", target)
-		}
-
-		switch header.Typeflag {
-
-		case tar.TypeDir:
-			if err := os.MkdirAll(target, 0755); err != nil {
-				return err
-			}
-
-		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
-				return err
-			}
-
-			outFile, err := os.OpenFile(target, os.O_CREATE|os.O_RDWR, os.FileMode(header.Mode))
-			if err != nil {
-				return err
-			}
-
-			if _, err := io.Copy(outFile, tr); err != nil {
-				outFile.Close()
-				return err
-			}
-			outFile.Close()
+		if err := extractTarEntry(tr, header, dest); err != nil {
+			return err
 		}
 	}
-	return nil
+}
+
+func extractTarEntry(tr *tar.Reader, header *tar.Header, dest string) error {
+	if header.Typeflag == tar.TypeSymlink || header.Typeflag == tar.TypeLink {
+		return fmt.Errorf("symlink entries are not allowed in tar archive: %s", header.Name)
+	}
+	target, err := safeArchiveTarget(dest, header.Name)
+	if err != nil {
+		return err
+	}
+
+	switch header.Typeflag {
+	case tar.TypeDir:
+		return os.MkdirAll(target, 0755)
+	case tar.TypeReg:
+		return writeArchiveFile(target, archiveFileMode(os.FileMode(header.Mode)), tr)
+	default:
+		return nil
+	}
 }

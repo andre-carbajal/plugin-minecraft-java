@@ -85,7 +85,7 @@ func (m *Manager) doJSON(ctx context.Context, method, endpoint string, body any,
 	if out == nil {
 		return nil
 	}
-	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(out); err != nil {
 		return err
 	}
 	return nil

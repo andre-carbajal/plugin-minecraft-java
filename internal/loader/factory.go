@@ -3,23 +3,33 @@ package loader
 import (
 	"context"
 	"fmt"
+	"sync"
 )
 
 type loaderFactory func() ServerLoader
 
-var loaderFactories = map[string]loaderFactory{
-	"vanilla":  func() ServerLoader { return NewVanillaLoader() },
-	"paper":    func() ServerLoader { return NewPaperLoader() },
-	"fabric":   func() ServerLoader { return NewFabricLoader() },
-	"forge":    func() ServerLoader { return NewForgeLoader() },
-	"neoforge": func() ServerLoader { return NewNeoForgeLoader() },
-	"calcite":  func() ServerLoader { return NewCalciteLoader() },
-}
+var (
+	loaderFactoriesMu sync.RWMutex
+	loaderFactories   = map[string]loaderFactory{
+		"vanilla":  func() ServerLoader { return NewVanillaLoader() },
+		"paper":    func() ServerLoader { return NewPaperLoader() },
+		"fabric":   func() ServerLoader { return NewFabricLoader() },
+		"forge":    func() ServerLoader { return NewForgeLoader() },
+		"neoforge": func() ServerLoader { return NewNeoForgeLoader() },
+		"calcite":  func() ServerLoader { return NewCalciteLoader() },
+	}
+)
 
+// RegisterLoaderForTest overrides a loader factory in tests and returns a restore callback.
 func RegisterLoaderForTest(loaderType string, factory loaderFactory) func() {
+	loaderFactoriesMu.Lock()
 	previous, hadPrevious := loaderFactories[loaderType]
 	loaderFactories[loaderType] = factory
+	loaderFactoriesMu.Unlock()
+
 	return func() {
+		loaderFactoriesMu.Lock()
+		defer loaderFactoriesMu.Unlock()
 		if hadPrevious {
 			loaderFactories[loaderType] = previous
 			return
@@ -29,52 +39,31 @@ func RegisterLoaderForTest(loaderType string, factory loaderFactory) func() {
 }
 
 func GetLoader(loaderType string) (ServerLoader, error) {
+	loaderFactoriesMu.RLock()
 	factory, ok := loaderFactories[loaderType]
+	loaderFactoriesMu.RUnlock()
 	if !ok {
 		return nil, fmt.Errorf("loader type '%s' not supported", loaderType)
 	}
 	return factory(), nil
 }
 
-func GetLoaderVersions(loaderType string, options LoaderOptions) ([]string, error) {
-	loader, err := GetLoaderContext(options.Context, loaderType)
+func GetLoaderVersions(ctx context.Context, loaderType string, options LoaderOptions) ([]string, error) {
+	loader, err := GetLoader(loaderType)
 	if err != nil {
 		return nil, err
 	}
-	return loader.GetSupportedVersions(options)
+	return loader.GetSupportedVersions(ctx, options)
 }
 
-func GetLoaderMetadata(loaderType string, options LoaderOptions) (*LoaderMetadata, error) {
-	loader, err := GetLoaderContext(options.Context, loaderType)
+func GetLoaderMetadata(ctx context.Context, loaderType string, options LoaderOptions) (*LoaderMetadata, error) {
+	loader, err := GetLoader(loaderType)
 	if err != nil {
 		return nil, err
 	}
-	return loader.GetMetadata(options)
+	return loader.GetMetadata(ctx, options)
 }
 
 func GetAvailableLoaders() []string {
 	return []string{"vanilla", "paper", "fabric", "forge", "neoforge", "calcite"}
-}
-
-// GetLoaderContext binds provider HTTP and installer cancellation to one operation.
-func GetLoaderContext(ctx context.Context, loaderType string) (ServerLoader, error) {
-	l, err := GetLoader(loaderType)
-	if err != nil {
-		return nil, err
-	}
-	switch v := l.(type) {
-	case *VanillaLoader:
-		v.Context = ctx
-	case *PaperLoader:
-		v.Context = ctx
-	case *FabricLoader:
-		v.Context = ctx
-	case *ForgeLoader:
-		v.Context = ctx
-	case *NeoForgeLoader:
-		v.Context = ctx
-	case *CalciteLoader:
-		v.Context = ctx
-	}
-	return l, nil
 }

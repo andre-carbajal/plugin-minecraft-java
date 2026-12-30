@@ -38,15 +38,13 @@ func newTestAddonManager(t *testing.T) (*Manager, *domain.Server, string) {
 	t.Helper()
 	tempDir := t.TempDir()
 	srv := &domain.Server{
-		ID:         "srv-1",
-		Name:       "Fabric",
-		FolderName: "fabric-server",
-		Version:    "1.21.1",
-		Loader:     "fabric",
-		Status:     "STOPPED",
-		CreatedAt:  time.Now(),
+		ID:      "srv-1",
+		Name:    "Fabric",
+		Version: "1.21.1",
+		Loader:  "fabric",
+		Status:  "STOPPED",
 	}
-	root := filepath.Join(tempDir, "servers", srv.FolderName)
+	root := filepath.Join(tempDir, "servers", "fabric-server")
 	m := NewAdapterManager(srv, root, "", nil)
 	addonDir := filepath.Join(root, "mods")
 	if err := os.MkdirAll(addonDir, 0755); err != nil {
@@ -433,7 +431,7 @@ func TestCachedCurseForgeAddonWithoutIconForcesMetadataRefresh(t *testing.T) {
 		size:       10,
 		modifiedAt: modifiedAt,
 	}
-	if _, ok := cachedAddonForItem(cache, item, AddonTypeMod); ok {
+	if _, ok := cachedAddonForItemWithProvenance(cache, nil, item, AddonTypeMod); ok {
 		t.Fatal("expected cached CurseForge addon without an icon to be refreshed")
 	}
 }
@@ -474,7 +472,13 @@ func TestSearchCurseForgeIncludesServerEnvironmentFile(t *testing.T) {
 		return 200, `{"data":[{"id":123,"name":"Server Mod","slug":"server-mod","summary":"Server-compatible mod","latestFiles":[{"id":101,"fileName":"server-mod.jar","gameVersions":["Client","Fabric","Server","1.21.1"],"releaseType":1},{"id":102,"fileName":"client-mod.jar","gameVersions":["Client","Fabric","1.21.1"],"releaseType":1}],"latestFilesIndexes":[{"gameVersion":"1.21.1","fileId":101,"modLoader":4},{"gameVersion":"1.21.1","fileId":102,"modLoader":4}]}],"pagination":{"index":0,"pageSize":20,"resultCount":1,"totalCount":1}}`
 	})
 
-	results, hasMore, err := m.searchCurseForge(context.Background(), "server", "1.21.1", "fabric", nil, nil, 0, 20)
+	results, hasMore, err := m.searchCurseForge(context.Background(), curseSearchParams{
+		Query:     "server",
+		MCVersion: "1.21.1",
+		Loader:    "fabric",
+		Offset:    0,
+		Limit:     20,
+	})
 	if err != nil {
 		t.Fatalf("search failed: %v", err)
 	}
@@ -509,7 +513,13 @@ func TestSearchCurseForgeFallsBackToFullFilesForMissingServerLatestFile(t *testi
 		}
 	})
 
-	results, _, err := m.searchCurseForge(context.Background(), "server", "1.21.1", "fabric", nil, nil, 0, 20)
+	results, _, err := m.searchCurseForge(context.Background(), curseSearchParams{
+		Query:     "server",
+		MCVersion: "1.21.1",
+		Loader:    "fabric",
+		Offset:    0,
+		Limit:     20,
+	})
 	if err != nil {
 		t.Fatalf("search failed: %v", err)
 	}
@@ -1034,15 +1044,13 @@ func TestIsLikelyClientOnlyCurseProjectAllowsCommonServerMods(t *testing.T) {
 func TestUpdateAddonsForServerVersionNoopsForVanilla(t *testing.T) {
 	tempDir := t.TempDir()
 	srv := &domain.Server{
-		ID:         "srv-1",
-		Name:       "Vanilla",
-		FolderName: "vanilla",
-		Version:    "1.21.1",
-		Loader:     "vanilla",
-		Status:     "STOPPED",
-		CreatedAt:  time.Now(),
+		ID:      "srv-1",
+		Name:    "Vanilla",
+		Version: "1.21.1",
+		Loader:  "vanilla",
+		Status:  "STOPPED",
 	}
-	root := filepath.Join(tempDir, "servers", srv.FolderName)
+	root := filepath.Join(tempDir, "servers", "vanilla")
 	m := NewAdapterManager(srv, root, "", nil)
 	result, err := m.UpdateAddonsForServerVersion(context.Background(), srv.ID, true)
 	if err != nil {
@@ -1551,5 +1559,85 @@ func TestSearchAddonsWithFiltersGameVersionCategoriesAndReleaseTypes(t *testing.
 	}
 	if len(resp.Items) != 1 || resp.Items[0].ProjectID != "p-beta" {
 		t.Fatalf("expected only beta project after releaseType filtering, got %#v", resp.Items)
+	}
+}
+
+func TestDownloadRejectsPathTraversalFilenames(t *testing.T) {
+	m, srv, addonDir := newTestAddonManager(t)
+	m.adapterCurseForgeKey = "test-key"
+	m.httpClient = testAddonHTTPClient(func(method, rawURL string) (int, string) {
+		switch {
+		case rawURL == "https://api.modrinth.com/v2/version/bad-ver":
+			return 200, `{"id":"bad-ver","project_id":"evil","files":[{"url":"https://example.test/evil.jar","filename":"../../evil.jar","primary":true}]}`
+		case strings.Contains(rawURL, "/mods/123/files?"):
+			return 200, `{"data":[{"id":555,"modId":123,"fileName":"..\\evil.jar","downloadUrl":"https://example.test/evil.jar","gameVersions":["1.21.1","Server"],"releaseType":1}],"pagination":{"index":0,"resultCount":1,"totalCount":1}}`
+		default:
+			return 200, "unexpected-download"
+		}
+	})
+
+	if err := m.InstallAddon(context.Background(), srv.ID, InstallRequest{
+		Source:    AddonSourceModrinth,
+		ProjectID: "evil",
+		VersionID: "bad-ver",
+	}); err == nil || !strings.Contains(err.Error(), "unsafe Modrinth addon filename") {
+		t.Fatalf("expected Modrinth traversal filename rejection, got %v", err)
+	}
+
+	if err := m.InstallAddon(context.Background(), srv.ID, InstallRequest{
+		Source:    AddonSourceCurseForge,
+		ProjectID: "123",
+		FileID:    555,
+	}); err == nil || !strings.Contains(err.Error(), "unsafe CurseForge addon filename") {
+		t.Fatalf("expected CurseForge traversal filename rejection, got %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(filepath.Dir(addonDir), "evil.jar")); !os.IsNotExist(err) {
+		t.Fatalf("expected no escaped file outside addonDir, stat err=%v", err)
+	}
+}
+
+func TestListAddonsDoesNotCacheDegradedMetadataResults(t *testing.T) {
+	m, srv, addonDir := newTestAddonManager(t)
+	jarPath := filepath.Join(addonDir, "flaky.jar")
+	writeTestJar(t, jarPath, "flaky-content")
+
+	var fail atomic.Bool
+	fail.Store(true)
+	m.httpClient = testAddonHTTPClient(func(method, rawURL string) (int, string) {
+		if fail.Load() {
+			return 503, `{"error":"unavailable"}`
+		}
+		switch {
+		case strings.Contains(rawURL, "/version_files/update"):
+			return 200, `{}`
+		case strings.Contains(rawURL, "/version_files"):
+			sha1 := mustTestSHA1(t, jarPath)
+			return 200, `{"` + sha1 + `":{"id":"ver-1","project_id":"flaky-proj","project_title":"Flaky Mod","project_slug":"flaky-mod","version_number":"1.0.0","version_type":"release"}}`
+		case strings.Contains(rawURL, "/project/flaky-proj"):
+			return 200, `{"icon_url":"https://example.test/flaky.png"}`
+		default:
+			return 404, `{}`
+		}
+	})
+
+	degraded, err := m.ListAddons(context.Background(), srv.ID)
+	if err != nil {
+		t.Fatalf("expected graceful degraded response, got %v", err)
+	}
+	if len(degraded.Items) != 1 || degraded.Items[0].Source != AddonSourceManual {
+		t.Fatalf("expected manual fallback during outage, got %#v", degraded.Items)
+	}
+	if _, statErr := os.Stat(addonCacheFilePath(addonDir)); !os.IsNotExist(statErr) {
+		t.Fatalf("expected degraded response not to be persisted on disk, stat err=%v", statErr)
+	}
+
+	fail.Store(false)
+	recovered, err := m.ListAddons(context.Background(), srv.ID)
+	if err != nil {
+		t.Fatalf("expected recovery ListAddons to succeed, got %v", err)
+	}
+	if len(recovered.Items) != 1 || recovered.Items[0].Source != AddonSourceModrinth || recovered.Items[0].ProjectID != "flaky-proj" {
+		t.Fatalf("expected recovered catalog metadata without stale cache, got %#v", recovered.Items)
 	}
 }

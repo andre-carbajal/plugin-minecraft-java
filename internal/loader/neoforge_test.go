@@ -1,6 +1,7 @@
 package loader
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -15,7 +16,7 @@ func TestNeoForgeMetadataStableFiltering(t *testing.T) {
 	}))
 	defer s.Close()
 	l := &NeoForgeLoader{APIURL: s.URL}
-	stable, err := l.GetMetadata(LoaderOptions{})
+	stable, err := l.GetMetadata(context.Background(), LoaderOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,14 +31,14 @@ func TestNeoForgeMetadataStableFiltering(t *testing.T) {
 			t.Fatal("unstable loader leaked", v)
 		}
 	}
-	unstable, err := l.GetMetadata(LoaderOptions{IncludeUnstable: true})
+	unstable, err := l.GetMetadata(context.Background(), LoaderOptions{IncludeUnstable: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(unstable.MinecraftVersions) <= 1 || len(unstable.LoaderVersions) == 0 || !strings.Contains(unstable.LoaderVersions[0], "-") {
 		t.Fatalf("unstable toggle ineffective: %+v", unstable)
 	}
-	explicit, err := l.GetMetadata(LoaderOptions{MCVersion: "26.3.0"})
+	explicit, err := l.GetMetadata(context.Background(), LoaderOptions{MCVersion: "26.3.0"})
 	if err != nil {
 		t.Fatal(err)
 	}

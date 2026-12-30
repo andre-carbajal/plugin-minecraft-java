@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/andre-carbajal/plugin-minecraft-java/internal/domain"
 )
 
 type AddonUpdateFailure struct {
@@ -19,6 +21,13 @@ type VersionAddonUpdateResult struct {
 	Failed   []AddonUpdateFailure `json:"failed"`
 }
 
+type versionUpdateContext struct {
+	serverID            string
+	srv                 *domain.Server
+	loaders             []string
+	includeDependencies bool
+}
+
 func (m *Manager) UpdateAddonsForServerVersion(ctx context.Context, serverID string, includeDependencies bool) (*VersionAddonUpdateResult, error) {
 	srv, _, _, _, loaders, err := m.resolveServerAddonContext(serverID)
 	if err != nil {
@@ -27,8 +36,8 @@ func (m *Manager) UpdateAddonsForServerVersion(ctx context.Context, serverID str
 		}
 		return nil, err
 	}
-	if srv.Status != "STOPPED" {
-		return nil, fmt.Errorf("server must be stopped to modify addons")
+	if srv.Status != statusStopped {
+		return nil, fmt.Errorf(errServerMustBeStopped)
 	}
 
 	list, err := m.ListAddons(ctx, serverID)
@@ -41,6 +50,12 @@ func (m *Manager) UpdateAddonsForServerVersion(ctx context.Context, serverID str
 		Disabled: []Addon{},
 		Failed:   []AddonUpdateFailure{},
 	}
+	uCtx := versionUpdateContext{
+		serverID:            serverID,
+		srv:                 srv,
+		loaders:             loaders,
+		includeDependencies: includeDependencies,
+	}
 
 	for _, addon := range list.Items {
 		if addon.Disabled {
@@ -49,11 +64,11 @@ func (m *Manager) UpdateAddonsForServerVersion(ctx context.Context, serverID str
 
 		switch addon.Source {
 		case AddonSourceModrinth:
-			m.updateModrinthAddonForServerVersion(ctx, serverID, addon, loaders, srv.Version, includeDependencies, result)
+			m.updateModrinthAddonForServerVersion(ctx, uCtx, addon, result)
 		case AddonSourceCurseForge:
-			m.updateCurseForgeAddonForServerVersion(ctx, serverID, addon, srv.Version, srv.Loader, includeDependencies, result)
+			m.updateCurseForgeAddonForServerVersion(ctx, uCtx, addon, result)
 		default:
-			m.disableAddonForVersionUpdate(serverID, addon, "addon source is unknown")
+			m.disableAddonForVersionUpdate(serverID, addon)
 			result.Disabled = append(result.Disabled, addon)
 		}
 	}
@@ -63,20 +78,17 @@ func (m *Manager) UpdateAddonsForServerVersion(ctx context.Context, serverID str
 
 func (m *Manager) updateModrinthAddonForServerVersion(
 	ctx context.Context,
-	serverID string,
+	uCtx versionUpdateContext,
 	addon Addon,
-	loaders []string,
-	mcVersion string,
-	includeDependencies bool,
 	result *VersionAddonUpdateResult,
 ) {
-	versions, err := m.listModrinthVersions(ctx, addon.ProjectID, loaders, mcVersion)
+	versions, err := m.listModrinthVersions(ctx, addon.ProjectID, uCtx.loaders, uCtx.srv.Version)
 	if err != nil {
-		m.disableAddonAfterVersionUpdateFailure(serverID, addon, fmt.Sprintf("failed checking compatible Modrinth versions: %v", err), result)
+		m.disableAddonAfterVersionUpdateFailure(uCtx.serverID, addon, fmt.Sprintf("failed checking compatible Modrinth versions: %v", err), result)
 		return
 	}
 	if len(versions) == 0 {
-		m.disableAddonForVersionUpdate(serverID, addon, "no compatible Modrinth version found")
+		m.disableAddonForVersionUpdate(uCtx.serverID, addon)
 		result.Disabled = append(result.Disabled, addon)
 		return
 	}
@@ -86,45 +98,39 @@ func (m *Manager) updateModrinthAddonForServerVersion(
 		return
 	}
 
-	if err := m.InstallAddon(ctx, serverID, InstallRequest{
+	if err := m.InstallAddon(ctx, uCtx.serverID, InstallRequest{
 		Source:              AddonSourceModrinth,
 		ProjectID:           addon.ProjectID,
 		VersionID:           latest.VersionID,
-		IncludeDependencies: includeDependencies,
+		IncludeDependencies: uCtx.includeDependencies,
 	}); err != nil {
-		m.disableAddonAfterVersionUpdateFailure(serverID, addon, fmt.Sprintf("failed installing compatible Modrinth version: %v", err), result)
+		m.disableAddonAfterVersionUpdateFailure(uCtx.serverID, addon, fmt.Sprintf("failed installing compatible Modrinth version: %v", err), result)
 		return
 	}
 
-	latestName := latest.PrimaryFilename()
-	if latestName != "" && addon.FileName != "" && latestName != addon.FileName {
-		_ = m.DeleteAddon(serverID, addon.FileName)
-	}
+	m.removeReplacedAddonFile(uCtx.serverID, latest.PrimaryFilename(), addon.FileName)
 	result.Updated = append(result.Updated, addon)
 }
 
 func (m *Manager) updateCurseForgeAddonForServerVersion(
 	ctx context.Context,
-	serverID string,
+	uCtx versionUpdateContext,
 	addon Addon,
-	mcVersion string,
-	loader string,
-	includeDependencies bool,
 	result *VersionAddonUpdateResult,
 ) {
 	modID, err := strconv.ParseInt(addon.ProjectID, 10, 64)
 	if err != nil {
-		m.disableAddonAfterVersionUpdateFailure(serverID, addon, "invalid CurseForge project id", result)
+		m.disableAddonAfterVersionUpdateFailure(uCtx.serverID, addon, "invalid CurseForge project id", result)
 		return
 	}
-	files, err := m.listCurseFiles(ctx, modID, mcVersion, loader)
+	files, err := m.listCurseFiles(ctx, modID, uCtx.srv.Version, uCtx.srv.Loader)
 	if err != nil {
-		m.disableAddonAfterVersionUpdateFailure(serverID, addon, fmt.Sprintf("failed checking compatible CurseForge files: %v", err), result)
+		m.disableAddonAfterVersionUpdateFailure(uCtx.serverID, addon, fmt.Sprintf("failed checking compatible CurseForge files: %v", err), result)
 		return
 	}
-	latest := chooseLatestCurseFile(files, mcVersion, loader)
+	latest := chooseLatestCurseFile(files, uCtx.srv.Version, uCtx.srv.Loader)
 	if latest == nil {
-		m.disableAddonForVersionUpdate(serverID, addon, "no compatible CurseForge file found")
+		m.disableAddonForVersionUpdate(uCtx.serverID, addon)
 		result.Disabled = append(result.Disabled, addon)
 		return
 	}
@@ -134,24 +140,22 @@ func (m *Manager) updateCurseForgeAddonForServerVersion(
 		return
 	}
 
-	if err := m.InstallAddon(ctx, serverID, InstallRequest{
+	if err := m.InstallAddon(ctx, uCtx.serverID, InstallRequest{
 		Source:              AddonSourceCurseForge,
 		ProjectID:           addon.ProjectID,
 		FileID:              latest.ID,
-		IncludeDependencies: includeDependencies,
+		IncludeDependencies: uCtx.includeDependencies,
 	}); err != nil {
-		m.disableAddonAfterVersionUpdateFailure(serverID, addon, fmt.Sprintf("failed installing compatible CurseForge file: %v", err), result)
+		m.disableAddonAfterVersionUpdateFailure(uCtx.serverID, addon, fmt.Sprintf("failed installing compatible CurseForge file: %v", err), result)
 		return
 	}
 
-	if latest.FileName != "" && addon.FileName != "" && latest.FileName != addon.FileName {
-		_ = m.DeleteAddon(serverID, addon.FileName)
-	}
+	m.removeReplacedAddonFile(uCtx.serverID, latest.FileName, addon.FileName)
 	result.Updated = append(result.Updated, addon)
 }
 
 func (m *Manager) disableAddonAfterVersionUpdateFailure(serverID string, addon Addon, reason string, result *VersionAddonUpdateResult) {
-	m.disableAddonForVersionUpdate(serverID, addon, reason)
+	m.disableAddonForVersionUpdate(serverID, addon)
 	result.Disabled = append(result.Disabled, addon)
 	result.Failed = append(result.Failed, AddonUpdateFailure{
 		ID:     addon.ID,
@@ -160,8 +164,6 @@ func (m *Manager) disableAddonAfterVersionUpdateFailure(serverID string, addon A
 	})
 }
 
-func (m *Manager) disableAddonForVersionUpdate(serverID string, addon Addon, reason string) {
-	if err := m.SetAddonDisabled(serverID, addon.ID, true); err != nil {
-		return
-	}
+func (m *Manager) disableAddonForVersionUpdate(serverID string, addon Addon) {
+	_ = m.SetAddonDisabled(serverID, addon.ID, true)
 }

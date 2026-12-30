@@ -2,43 +2,45 @@ package loader
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
-	"github.com/andre-carbajal/plugin-minecraft-java/internal/domain"
-	"os"
 	"path/filepath"
 )
 
-const ManifestURL = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
+const (
+	ManifestURL       = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
+	serverJarFilename = "server.jar"
+)
 
 type Manifest struct {
 	Versions []Version `json:"versions"`
 }
+
 type Version struct {
-	ID      string `json:"id"`
-	URL     string `json:"url"`
-	Type    string `json:"type"`
-	Release string `json:"releaseTime"`
+	ID   string `json:"id"`
+	URL  string `json:"url"`
+	Type string `json:"type"`
 }
+
 type VersionDetails struct {
 	Downloads Downloads `json:"downloads"`
 }
+
 type Downloads struct {
 	Server DownloadInfo `json:"server"`
 }
+
 type DownloadInfo struct {
 	URL string `json:"url"`
 }
 
-type VanillaLoader struct{ Context context.Context }
+type VanillaLoader struct{}
 
 func NewVanillaLoader() *VanillaLoader {
 	return &VanillaLoader{}
 }
 
-func (l *VanillaLoader) GetSupportedVersions(options LoaderOptions) ([]string, error) {
-	manifest, err := l.fetchManifest()
+func (l *VanillaLoader) GetSupportedVersions(ctx context.Context, options LoaderOptions) ([]string, error) {
+	manifest, err := l.fetchManifest(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("could not get version manifest: %w", err)
 	}
@@ -54,8 +56,8 @@ func (l *VanillaLoader) GetSupportedVersions(options LoaderOptions) ([]string, e
 	return versions, nil
 }
 
-func (l *VanillaLoader) GetMetadata(options LoaderOptions) (*LoaderMetadata, error) {
-	versions, err := l.GetSupportedVersions(options)
+func (l *VanillaLoader) GetMetadata(ctx context.Context, options LoaderOptions) (*LoaderMetadata, error) {
+	versions, err := l.GetSupportedVersions(ctx, options)
 	if err != nil {
 		return nil, err
 	}
@@ -69,26 +71,23 @@ func (l *VanillaLoader) GetMetadata(options LoaderOptions) (*LoaderMetadata, err
 	}, nil
 }
 
-func (l *VanillaLoader) Load(options LoaderOptions, destDir string, progressChan chan<- domain.ProgressEvent) (string, error) {
-	versionID := options.MCVersion
-	if versionID == "" {
-		versions, err := l.GetSupportedVersions(options)
-		if err != nil {
-			return "", fmt.Errorf("could not get version manifest: %w", err)
-		}
-		if len(versions) == 0 {
-			return "", fmt.Errorf("no versions available")
-		}
-		versionID = versions[0]
-	}
-
-	if progressChan != nil {
-		progressChan <- domain.ProgressEvent{Message: fmt.Sprintf("Searching for version %s...", versionID)}
-	}
-
-	manifest, err := l.fetchManifest()
+func (l *VanillaLoader) Load(ctx context.Context, options LoaderOptions, destDir string) (string, error) {
+	manifest, err := l.fetchManifest(ctx)
 	if err != nil {
 		return "", err
+	}
+
+	versionID := options.MCVersion
+	if versionID == "" {
+		for _, v := range manifest.Versions {
+			if options.IncludeSnapshots || v.Type != "snapshot" {
+				versionID = v.ID
+				break
+			}
+		}
+		if versionID == "" {
+			return "", fmt.Errorf("no versions available")
+		}
 	}
 
 	var versionURL string
@@ -102,79 +101,30 @@ func (l *VanillaLoader) Load(options LoaderOptions, destDir string, progressChan
 		return "", fmt.Errorf("version %s not found in Mojang", versionID)
 	}
 
-	if progressChan != nil {
-		progressChan <- domain.ProgressEvent{Message: "Getting version details..."}
-	}
-	details, err := l.fetchVersionDetails(versionURL)
+	details, err := l.fetchVersionDetails(ctx, versionURL)
 	if err != nil {
 		return "", err
 	}
 
-	finalPath := filepath.Join(destDir, "server.jar")
-	if progressChan != nil {
-		progressChan <- domain.ProgressEvent{Message: fmt.Sprintf("Downloading server.jar from: %s", details.Downloads.Server.URL)}
-	}
-
-	err = l.downloadFile(details.Downloads.Server.URL, finalPath, progressChan)
-	if err != nil {
+	finalPath := filepath.Join(destDir, serverJarFilename)
+	if err := downloadLoaderFile(ctx, details.Downloads.Server.URL, finalPath); err != nil {
 		return "", err
-	}
-
-	if progressChan != nil {
-		progressChan <- domain.ProgressEvent{Message: "Installation completed.", Progress: 100}
 	}
 	return versionID, nil
 }
 
-func (l *VanillaLoader) fetchManifest() (*Manifest, error) {
-	resp, err := requestGet(l.Context, ManifestURL)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
+func (l *VanillaLoader) fetchManifest(ctx context.Context) (*Manifest, error) {
 	var m Manifest
-	if err := json.NewDecoder(resp.Body).Decode(&m); err != nil {
+	if err := fetchJSON(ctx, ManifestURL, &m); err != nil {
 		return nil, err
 	}
 	return &m, nil
 }
 
-func (l *VanillaLoader) fetchVersionDetails(url string) (*VersionDetails, error) {
-	resp, err := requestGet(l.Context, url)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
+func (l *VanillaLoader) fetchVersionDetails(ctx context.Context, url string) (*VersionDetails, error) {
 	var d VersionDetails
-	if err := json.NewDecoder(resp.Body).Decode(&d); err != nil {
+	if err := fetchJSON(ctx, url, &d); err != nil {
 		return nil, err
 	}
 	return &d, nil
-}
-
-func (l *VanillaLoader) downloadFile(url string, dest string, progressChan chan<- domain.ProgressEvent) error {
-	out, err := os.Create(dest)
-	if err != nil {
-		return err
-	}
-	defer out.Close()
-	resp, err := requestGet(l.Context, url)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if progressChan != nil {
-		progressChan <- domain.ProgressEvent{Message: "Starting download..."}
-	}
-
-	progressReader := &ProgressReader{
-		Reader:       resp.Body,
-		Total:        resp.ContentLength,
-		ProgressChan: progressChan,
-		Message:      "Downloading server.jar",
-	}
-
-	_, err = io.Copy(out, progressReader)
-	return err
 }

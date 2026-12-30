@@ -102,9 +102,9 @@ func TestCalciteMetadataStableVsUnstable(t *testing.T) {
 		return loaderJSONResponse(r, calciteReleasesFixture), nil
 	})
 
-	l := &CalciteLoader{Context: context.Background()}
+	l := &CalciteLoader{}
 
-	stable, err := l.GetMetadata(LoaderOptions{})
+	stable, err := l.GetMetadata(context.Background(), LoaderOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestCalciteMetadataStableVsUnstable(t *testing.T) {
 		t.Fatalf("stable builds mismatch: %+v", stable.BuildVersions)
 	}
 
-	unstable, err := l.GetMetadata(LoaderOptions{IncludeUnstable: true, MCVersion: "26.4.1"})
+	unstable, err := l.GetMetadata(context.Background(), LoaderOptions{IncludeUnstable: true, MCVersion: "26.4.1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,15 +132,15 @@ func TestCalciteLoadVerifiesChecksumAndExtractsTarGzAndZip(t *testing.T) {
 		body string
 		mode int64
 	}{
-		"calcite/calcite":         {body: "elf-binary", mode: 0755},
-		"calcite/libwasmtime.so":  {body: "wasmtime-so", mode: 0644},
-		"calcite/LICENSE":         {body: "MIT", mode: 0644},
-		"calcite/calcite.dSYM/x":  {body: "debug", mode: 0644},
+		"calcite/calcite":        {body: "elf-binary", mode: 0755},
+		"calcite/libwasmtime.so": {body: "wasmtime-so", mode: 0644},
+		"calcite/LICENSE":        {body: "MIT", mode: 0644},
+		"calcite/calcite.dSYM/x": {body: "debug", mode: 0644},
 	})
 	tarSum := sha256.Sum256(tarBytes)
 
 	zipBytes := buildTestZip(t, map[string]string{
-		"calcite/calcite.exe": "pe-binary",
+		"calcite/calcite.exe":  "pe-binary",
 		"calcite/wasmtime.dll": "wasmtime-dll",
 		"calcite/calcite.pdb":  "debug-pdb",
 		"calcite/start.cmd":    "wrapper",
@@ -170,8 +170,8 @@ func TestCalciteLoadVerifiesChecksumAndExtractsTarGzAndZip(t *testing.T) {
 
 	legacyFalse := false
 	linuxDir := t.TempDir()
-	linuxLoader := &CalciteLoader{Context: context.Background(), OS: "linux", Arch: "amd64", LegacyV2: &legacyFalse}
-	if _, err := linuxLoader.Load(LoaderOptions{MCVersion: "26.4.1", BuildVersion: "1.0.2"}, linuxDir, nil); err != nil {
+	linuxLoader := &CalciteLoader{OS: "linux", Arch: "amd64", LegacyV2: &legacyFalse}
+	if _, err := linuxLoader.Load(context.Background(), LoaderOptions{MCVersion: "26.4.1", BuildVersion: "1.0.2"}, linuxDir); err != nil {
 		t.Fatal(err)
 	}
 	if b, err := os.ReadFile(filepath.Join(linuxDir, "calcite")); err != nil || string(b) != "elf-binary" {
@@ -188,8 +188,8 @@ func TestCalciteLoadVerifiesChecksumAndExtractsTarGzAndZip(t *testing.T) {
 	}
 
 	winDir := t.TempDir()
-	winLoader := &CalciteLoader{Context: context.Background(), OS: "windows", Arch: "amd64", LegacyV2: &legacyFalse}
-	if _, err := winLoader.Load(LoaderOptions{MCVersion: "26.4.1"}, winDir, nil); err != nil {
+	winLoader := &CalciteLoader{OS: "windows", Arch: "amd64", LegacyV2: &legacyFalse}
+	if _, err := winLoader.Load(context.Background(), LoaderOptions{MCVersion: "26.4.1"}, winDir); err != nil {
 		t.Fatal(err)
 	}
 	if b, err := os.ReadFile(filepath.Join(winDir, "calcite.exe")); err != nil || string(b) != "pe-binary" {
@@ -221,13 +221,13 @@ func TestCalciteLoadRejectsChecksumMismatchAndUnsupportedPlatform(t *testing.T) 
 	})
 
 	legacyFalse := false
-	l := &CalciteLoader{Context: context.Background(), OS: "linux", Arch: "amd64", LegacyV2: &legacyFalse}
-	if _, err := l.Load(LoaderOptions{MCVersion: "26.4.1"}, t.TempDir(), nil); err == nil || !strings.Contains(err.Error(), "SHA-256 mismatch") {
+	l := &CalciteLoader{OS: "linux", Arch: "amd64", LegacyV2: &legacyFalse}
+	if _, err := l.Load(context.Background(), LoaderOptions{MCVersion: "26.4.1"}, t.TempDir()); err == nil || !strings.Contains(err.Error(), "SHA-256 mismatch") {
 		t.Fatalf("expected SHA-256 mismatch error, got %v", err)
 	}
 
-	macX64 := &CalciteLoader{Context: context.Background(), OS: "darwin", Arch: "amd64"}
-	if _, err := macX64.Load(LoaderOptions{MCVersion: "26.4.1"}, t.TempDir(), nil); err == nil || !strings.Contains(err.Error(), "darwin/amd64") {
+	macX64 := &CalciteLoader{OS: "darwin", Arch: "amd64"}
+	if _, err := macX64.Load(context.Background(), LoaderOptions{MCVersion: "26.4.1"}, t.TempDir()); err == nil || !strings.Contains(err.Error(), "darwin/amd64") {
 		t.Fatalf("expected unsupported darwin/amd64 error, got %v", err)
 	}
 }

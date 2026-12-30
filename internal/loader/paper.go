@@ -4,12 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
-	"io"
-	"github.com/andre-carbajal/plugin-minecraft-java/internal/domain"
-	"net/http"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -37,18 +32,18 @@ type paperBuild struct {
 	Downloads map[string]paperBuildDownload `json:"downloads"`
 }
 
-type PaperLoader struct{ Context context.Context }
+type PaperLoader struct{}
 
 func NewPaperLoader() *PaperLoader {
 	return &PaperLoader{}
 }
 
-func (l *PaperLoader) GetSupportedVersions(options LoaderOptions) ([]string, error) {
-	return l.getVersions()
+func (l *PaperLoader) GetSupportedVersions(ctx context.Context, _ LoaderOptions) ([]string, error) {
+	return l.getVersions(ctx)
 }
 
-func (l *PaperLoader) GetMetadata(options LoaderOptions) (*LoaderMetadata, error) {
-	versions, err := l.getVersions()
+func (l *PaperLoader) GetMetadata(ctx context.Context, options LoaderOptions) (*LoaderMetadata, error) {
+	versions, err := l.getVersions(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -61,14 +56,14 @@ func (l *PaperLoader) GetMetadata(options LoaderOptions) (*LoaderMetadata, error
 		MinecraftVersions: versions,
 	}
 	if options.MCVersion != "" {
-		builds, err := l.getBuilds(options.MCVersion, options.IncludeUnstable)
+		builds, err := l.getBuilds(ctx, options.MCVersion, options.IncludeUnstable)
 		if err == nil {
 			md.BuildVersions = builds
 		}
 		return md, nil
 	}
-	for i := 0; i < len(versions) && i < 10; i++ {
-		builds, err := l.getBuilds(versions[i], options.IncludeUnstable)
+	for i := range min(len(versions), 10) {
+		builds, err := l.getBuilds(ctx, versions[i], options.IncludeUnstable)
 		if err == nil && len(builds) > 0 {
 			md.LatestVersion = versions[i]
 			md.BuildVersions = builds
@@ -81,8 +76,8 @@ func (l *PaperLoader) GetMetadata(options LoaderOptions) (*LoaderMetadata, error
 	return md, nil
 }
 
-func (l *PaperLoader) Load(options LoaderOptions, destDir string, progressChan chan<- domain.ProgressEvent) (string, error) {
-	versions, err := l.getVersions()
+func (l *PaperLoader) Load(ctx context.Context, options LoaderOptions, destDir string) (string, error) {
+	versions, err := l.getVersions(ctx)
 	if err != nil {
 		return "", fmt.Errorf("error getting Paper versions: %w", err)
 	}
@@ -90,30 +85,12 @@ func (l *PaperLoader) Load(options LoaderOptions, destDir string, progressChan c
 		return "", fmt.Errorf("no Paper versions found")
 	}
 
-	versionID := options.MCVersion
-	if versionID == "" {
-		for i := 0; i < len(versions) && i < 10; i++ {
-			builds, buildErr := l.getBuildDetails(versions[i])
-			if buildErr == nil && len(paperBuildsForOptions(builds, options.IncludeUnstable)) > 0 {
-				versionID = versions[i]
-				break
-			}
-		}
-		if versionID == "" {
-			versionID = versions[0]
-		}
-	}
-	if progressChan != nil {
-		progressChan <- domain.ProgressEvent{Message: fmt.Sprintf("Searching for version %s...", versionID)}
-	}
-
-	versionExists := slices.Contains(versions, versionID)
-
-	if !versionExists {
+	versionID := l.resolveVersionID(ctx, versions, options)
+	if !slices.Contains(versions, versionID) {
 		return "", fmt.Errorf("version %s not found in Paper", versionID)
 	}
 
-	builds, err := l.getBuildDetails(versionID)
+	builds, err := l.getBuildDetails(ctx, versionID)
 	if err != nil {
 		return "", fmt.Errorf("error getting Paper builds: %w", err)
 	}
@@ -122,23 +99,9 @@ func (l *PaperLoader) Load(options LoaderOptions, destDir string, progressChan c
 		return "", fmt.Errorf("no compatible builds found for version %s", versionID)
 	}
 
-	selectedBuild := options.BuildVersion
-	if selectedBuild == "" {
-		if progressChan != nil {
-			progressChan <- domain.ProgressEvent{Message: "Getting latest build..."}
-		}
-		selectedBuild = fmt.Sprintf("%d", builds[0].ID)
-	}
-
-	var build *paperBuild
-	for i := range builds {
-		if fmt.Sprintf("%d", builds[i].ID) == selectedBuild {
-			build = &builds[i]
-			break
-		}
-	}
-	if build == nil {
-		return "", fmt.Errorf("invalid Paper build version: %s", selectedBuild)
+	build, selectedBuild, err := selectPaperBuild(builds, options.BuildVersion)
+	if err != nil {
+		return "", err
 	}
 
 	download, ok := build.Downloads["server:default"]
@@ -149,38 +112,44 @@ func (l *PaperLoader) Load(options LoaderOptions, destDir string, progressChan c
 		return "", fmt.Errorf("paper build %s does not provide a valid SHA-256 checksum", selectedBuild)
 	}
 
-	finalPath := filepath.Join(destDir, "server.jar")
-	if progressChan != nil {
-		progressChan <- domain.ProgressEvent{Message: fmt.Sprintf("Downloading Paper server.jar from: %s", download.URL)}
-	}
-
-	err = l.downloadFile(download.URL, finalPath, download.Checksums.SHA256, progressChan)
-	if err != nil {
+	finalPath := filepath.Join(destDir, serverJarFilename)
+	if err := l.downloadFile(ctx, download.URL, finalPath, download.Checksums.SHA256); err != nil {
 		return "", err
-	}
-
-	if progressChan != nil {
-		progressChan <- domain.ProgressEvent{Message: "Installation completed.", Progress: 100}
 	}
 	return versionID, nil
 }
 
-func (l *PaperLoader) getVersions() ([]string, error) {
-	resp, err := requestGet(l.Context, paperAPIURL)
-	if err != nil {
-		return nil, err
+func (l *PaperLoader) resolveVersionID(ctx context.Context, versions []string, options LoaderOptions) string {
+	if options.MCVersion != "" {
+		return options.MCVersion
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("API responded with status %d", resp.StatusCode)
+	for i := range min(len(versions), 10) {
+		builds, err := l.getBuildDetails(ctx, versions[i])
+		if err == nil && len(paperBuildsForOptions(builds, options.IncludeUnstable)) > 0 {
+			return versions[i]
+		}
 	}
+	return versions[0]
+}
 
+func selectPaperBuild(builds []paperBuild, requested string) (*paperBuild, string, error) {
+	selectedBuild := requested
+	if selectedBuild == "" {
+		selectedBuild = fmt.Sprintf("%d", builds[0].ID)
+	}
+	for i := range builds {
+		if fmt.Sprintf("%d", builds[i].ID) == selectedBuild {
+			return &builds[i], selectedBuild, nil
+		}
+	}
+	return nil, "", fmt.Errorf("invalid Paper build version: %s", selectedBuild)
+}
+
+func (l *PaperLoader) getVersions(ctx context.Context) ([]string, error) {
 	var response PaperVersionsResponse
-	if err := json.NewDecoder(resp.Body).Decode(&response); err != nil {
+	if err := fetchJSON(ctx, paperAPIURL, &response); err != nil {
 		return nil, err
 	}
-
 	return stablePaperVersions(response.Versions), nil
 }
 
@@ -200,8 +169,8 @@ func stablePaperVersions(groups map[string][]string) []string {
 	return versions
 }
 
-func (l *PaperLoader) getBuilds(version string, includeUnstable bool) ([]string, error) {
-	builds, err := l.getBuildDetails(version)
+func (l *PaperLoader) getBuilds(ctx context.Context, version string, includeUnstable bool) ([]string, error) {
+	builds, err := l.getBuildDetails(ctx, version)
 	if err != nil {
 		return nil, err
 	}
@@ -241,69 +210,15 @@ func validSHA256(value string) bool {
 	return err == nil
 }
 
-func (l *PaperLoader) getBuildDetails(version string) ([]paperBuild, error) {
+func (l *PaperLoader) getBuildDetails(ctx context.Context, version string) ([]paperBuild, error) {
 	url := fmt.Sprintf("%s/versions/%s/builds", paperAPIURL, version)
-	resp, err := requestGet(l.Context, url)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("API responded with status %d", resp.StatusCode)
-	}
-
 	builds := make([]paperBuild, 0)
-	if err := json.NewDecoder(resp.Body).Decode(&builds); err != nil {
+	if err := fetchJSON(ctx, url, &builds); err != nil {
 		return nil, err
 	}
 	return builds, nil
 }
 
-func (l *PaperLoader) downloadFile(url string, dest string, checksum string, progressChan chan<- domain.ProgressEvent) error {
-	if !validSHA256(checksum) {
-		return fmt.Errorf("invalid Paper SHA-256 checksum")
-	}
-	resp, err := requestGet(l.Context, url)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("error downloading file: status %d", resp.StatusCode)
-	}
-
-	if progressChan != nil {
-		progressChan <- domain.ProgressEvent{Message: "Starting download..."}
-	}
-	out, err := os.Create(dest)
-	if err != nil {
-		return err
-	}
-	keep := false
-	defer func() {
-		if !keep {
-			_ = out.Close()
-			_ = os.Remove(dest)
-		}
-	}()
-
-	progressReader := &ProgressReader{
-		Reader:       resp.Body,
-		Total:        resp.ContentLength,
-		ProgressChan: progressChan,
-		Message:      "Downloading Paper server.jar",
-	}
-	hash := sha256.New()
-	if _, err = io.Copy(io.MultiWriter(out, hash), progressReader); err != nil {
-		return err
-	}
-	if err = out.Close(); err != nil {
-		return err
-	}
-	if !strings.EqualFold(checksum, hex.EncodeToString(hash.Sum(nil))) {
-		return fmt.Errorf("Paper server download SHA-256 mismatch")
-	}
-	keep = true
-	return nil
+func (l *PaperLoader) downloadFile(ctx context.Context, url, dest, checksum string) error {
+	return downloadVerifiedLoaderFile(ctx, url, dest, checksum)
 }
