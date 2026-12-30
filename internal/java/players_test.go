@@ -39,10 +39,13 @@ func TestPlayersManifestContributionAndHTML(t *testing.T) {
 	if !slices.Contains(playersUI.RequiresCapabilities, "players") {
 		t.Fatalf("expected players capability gate: %+v", playersUI.RequiresCapabilities)
 	}
-	for _, token := range []string{"naviserver:init", "naviserver:ready", "naviserver:locale", "players.state", "Gestión de jugadores", "Player Management", "data:image/svg+xml"} {
+	for _, token := range []string{"naviserver:init", "naviserver:ready", "naviserver:locale", "players.state", "Gestión de jugadores", "Player Management", "data:image/svg+xml", "var(--border-color)"} {
 		if !strings.Contains(string(PlayersHTML), token) {
 			t.Fatalf("players.html missing %q", token)
 		}
+	}
+	if strings.Contains(string(PlayersHTML), "var(--border)") {
+		t.Fatal("players.html must use var(--border-color), not undefined var(--border)")
 	}
 	if strings.Contains(string(PlayersHTML), "innerHTML") {
 		t.Fatal("players.html must not use innerHTML")

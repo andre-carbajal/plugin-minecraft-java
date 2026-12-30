@@ -1,8 +1,9 @@
 package java
 
 // PlayersHTML renders the Minecraft Java server-scoped player and whitelist management UI.
-// All dynamic DOM nodes use textContent (no raw HTML interpolation) so it remains safe under
-// NaviServer's strict sandboxed iframe CSP ("default-src 'none'; img-src data:; connect-src 'none'").
+// Styling matches NaviServer's native theme tokens (--bg-card, --border-color, --primary, etc.)
+// injected by PluginScreen and mirrors the main-branch PlayersPanel & PlayerActionsModal layout.
+// All dynamic DOM nodes use textContent/createElementNS (no innerHTML) under strict CSP.
 var PlayersHTML = []byte(`<!doctype html>
 <html lang="en">
 <head>
@@ -11,90 +12,115 @@ var PlayersHTML = []byte(`<!doctype html>
 <title>Minecraft Java Players</title>
 <style>
 *,*::before,*::after{box-sizing:border-box}
-body{margin:0;padding:0;display:flex;flex-direction:column;gap:14px}
+html,body{margin:0;padding:0;background:var(--bg-card);color:var(--text-main)}
+body{padding:16px;font:400 .9375rem/1.5 Inter,system-ui,-apple-system,sans-serif}
+body.modal-open{min-height:480px}
 [hidden]{display:none!important}
-.card{border:1px solid var(--border);border-radius:14px;background:var(--bg-card);padding:16px;display:flex;flex-direction:column;gap:12px}
-.head-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
-.head-copy h2{margin:0 0 4px;font-size:1.1rem;font-weight:700;color:var(--text-main)}
-.head-copy p{margin:0;font-size:.82rem;color:var(--text-muted)}
-.search-wrap{position:relative;min-width:220px;flex:1 1 240px;max-width:340px}
-.search-wrap input{width:100%}
+.panel{min-width:0;display:flex;flex-direction:column;gap:12px}
+.panel-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.panel-title{margin:0;font-size:1.35rem;font-weight:700;letter-spacing:-.01em;color:var(--text-main)}
+.online-count{font-size:.9rem;font-weight:500;color:var(--text-main)}
+.controls{display:flex;flex-direction:column;gap:10px}
+.search-box{display:flex;align-items:center;gap:8px;border-radius:10px;border:1px solid var(--border-color);background:var(--bg-input);padding:0 11px;color:var(--text-muted);transition:border-color .15s ease}
+.search-box:focus-within{border-color:var(--primary)}
+.search-box input{flex:1;min-width:0;min-height:auto;border:0!important;border-radius:0!important;background:transparent!important;padding:10px 0!important;color:var(--text-main);font-size:.9rem;outline:none!important;box-shadow:none!important}
+.search-box input:focus-visible{outline:none!important}
 .filters{display:flex;flex-wrap:wrap;gap:8px}
-.filter-btn{border-radius:999px;padding:6px 12px;font-size:.8rem;display:inline-flex;align-items:center;gap:6px;background:transparent}
-.filter-btn.active{background:color-mix(in srgb,var(--primary) 16%,transparent);border-color:color-mix(in srgb,var(--primary) 50%,transparent);color:var(--text-main)}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px}
-.section-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.section-head h3{margin:0;font-size:.95rem;font-weight:600;color:var(--text-main)}
-.badge{display:inline-flex;align-items:center;border-radius:999px;border:1px solid var(--border);padding:2px 9px;font-size:.72rem;font-weight:600;color:var(--text-muted);background:color-mix(in srgb,var(--text-main) 4%,transparent)}
-.badge.ok{border-color:rgba(74,222,128,.35);background:rgba(74,222,128,.12);color:#4ade80}
-.badge.warn{border-color:rgba(245,158,11,.35);background:rgba(245,158,11,.12);color:#fbbf24}
-.badge.danger{border-color:rgba(248,113,113,.35);background:rgba(248,113,113,.12);color:#f87171}
-.list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
-.row{display:flex;align-items:center;gap:10px;border:1px solid var(--border);border-radius:10px;background:color-mix(in srgb,var(--text-main) 3%,transparent);padding:9px 10px}
-.row.clickable:hover{border-color:color-mix(in srgb,var(--primary) 45%,transparent);background:color-mix(in srgb,var(--primary) 10%,transparent)}
-.row-btn{flex:1;min-width:0;display:flex;align-items:center;gap:10px;border:0;background:transparent;padding:0;text-align:left;color:var(--text-main);cursor:pointer}
+.filter-pill{min-height:auto;border-radius:999px;border:1px solid var(--border-color);background:var(--bg-elevated);padding:6px 13px;font-size:.82rem;font-weight:500;color:var(--text-muted);cursor:pointer;transition:border-color .15s ease,background-color .15s ease,color .15s ease}
+.filter-pill:hover:not(:disabled){border-color:rgba(167,139,250,.45);background:rgba(167,139,250,.12);color:var(--text-main)}
+.filter-pill.active{border-color:rgba(167,139,250,.5);background:rgba(167,139,250,.22);color:var(--text-main);font-weight:600}
+:root[data-theme="light"] .filter-pill.active{border-color:rgba(79,70,229,.45);background:rgba(79,70,229,.12);color:#3730a3}
+.list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
+.row{display:flex;align-items:center;gap:10px;border-radius:10px;border:1px solid var(--border-color);background:color-mix(in srgb,var(--text-main) 3%,transparent);padding:10px;transition:border-color .15s ease,background-color .15s ease}
+.row.clickable:hover{border-color:rgba(167,139,250,.45);background:rgba(167,139,250,.1)}
+.row-btn{flex:1;min-width:0;min-height:auto;display:flex;align-items:center;gap:10px;border:0!important;border-radius:0!important;background:transparent!important;padding:0!important;text-align:left;color:var(--text-main);cursor:pointer}
+.row-btn:hover:not(:disabled){border:0!important;background:transparent!important}
 .row-btn:disabled{cursor:default;opacity:1}
+.avatar{width:28px;height:28px;border-radius:6px;border:1px solid var(--border-color);background:var(--bg-elevated);object-fit:cover;image-rendering:pixelated;flex-shrink:0}
+.icon-box{width:28px;height:28px;border-radius:6px;border:1px solid var(--border-color);background:var(--bg-elevated);color:var(--text-muted);display:flex;align-items:center;justify-content:center;flex-shrink:0}
 .row-meta{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
-.row-meta strong{font-size:.88rem;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row-meta strong{font-size:.9rem;font-weight:600;color:var(--text-main);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .row-meta small{font-size:.72rem;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.avatar{width:32px;height:32px;border-radius:8px;flex-shrink:0;background:var(--bg-elevated);border:1px solid var(--border);object-fit:cover;image-rendering:pixelated}
-.empty{padding:18px;text-align:center;font-size:.82rem;color:var(--text-muted)}
-.wl-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;border:1px solid var(--border);border-radius:10px;background:var(--bg-dark);padding:10px 12px}
-.wl-state{display:flex;align-items:center;gap:8px;font-size:.84rem}
-.wl-form{display:flex;flex-wrap:wrap;gap:8px}
-.wl-form input{flex:1 1 200px}
-.banner{border:1px solid var(--border);border-radius:10px;padding:10px 12px;font-size:.8rem;color:var(--text-muted);background:color-mix(in srgb,var(--text-main) 4%,transparent)}
-.banner.err{border-color:rgba(248,113,113,.4);background:rgba(248,113,113,.1);color:#fca5a5}
-.banner.ok{border-color:rgba(74,222,128,.35);background:rgba(74,222,128,.1);color:#86efac}
-.btn-danger{border-color:rgba(248,113,113,.35);background:rgba(248,113,113,.1);color:#f87171}
-.btn-warn{border-color:rgba(245,158,11,.35);background:rgba(245,158,11,.12);color:#fbbf24}
-.btn-primary{border-color:color-mix(in srgb,var(--primary) 50%,transparent);background:color-mix(in srgb,var(--primary) 18%,transparent)}
-.modal-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.62);display:flex;align-items:center;justify-content:center;padding:16px;z-index:20}
-.modal{width:100%;max-width:420px;border:1px solid var(--border);border-radius:14px;background:var(--bg-card);padding:18px;display:flex;flex-direction:column;gap:12px;box-shadow:0 18px 40px rgba(0,0,0,.45)}
-.modal-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.modal-head h3{margin:0;font-size:1rem}
+.pill{margin-left:auto;border-radius:999px;border:1px solid var(--border-color);background:var(--bg-elevated);padding:3px 9px;font-size:.7rem;font-weight:500;color:var(--text-muted);white-space:nowrap}
+.pill.online{border-color:rgba(74,222,128,.35);background:rgba(74,222,128,.12);color:#4ade80}
+:root[data-theme="light"] .pill.online{border-color:rgba(5,150,105,.35);background:rgba(16,185,129,.12);color:#047857}
+.empty{padding:24px;text-align:center;font-size:.9rem;color:var(--text-muted)}
+.wl-wrap{display:flex;flex-direction:column;gap:12px}
+.wl-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;border-radius:10px;border:1px solid var(--border-color);background:var(--bg-dark);padding:10px 12px}
+.wl-status{display:flex;align-items:center;gap:8px;font-size:.875rem;font-weight:500;color:var(--text-main)}
+.wl-status strong.enabled{color:#34d399}
+:root[data-theme="light"] .wl-status strong.enabled{color:#047857}
+.wl-status strong.disabled{color:var(--text-muted)}
+.wl-form{display:flex;flex-direction:column;gap:8px}
+.wl-form-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.wl-input{flex:1 1 220px;min-width:0;border-radius:10px!important;border:1px solid var(--border-input)!important;background:var(--bg-input)!important;padding:8px 12px!important;font-size:.875rem!important;color:var(--text-main)!important}
+.wl-hint{margin:0;font-size:.75rem;color:var(--text-muted)}
+.btn{min-height:auto;display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:10px;border:1px solid var(--border-color);background:var(--bg-elevated);padding:8px 13px;font-size:.84rem;font-weight:500;color:var(--text-main);cursor:pointer;transition:background-color .15s ease,border-color .15s ease,opacity .15s ease}
+.btn:hover:not(:disabled){background:var(--bg-elevated-hover);border-color:var(--text-muted)}
+.btn-primary{border-color:var(--primary);background:var(--primary);color:#fff}
+.btn-primary:hover:not(:disabled){border-color:var(--primary-hover);background:var(--primary-hover)}
+.btn-secondary{border-color:var(--border-color);background:var(--bg-elevated);color:var(--text-main)}
+.btn-secondary:hover:not(:disabled){background:var(--bg-elevated-hover);border-color:var(--text-muted)}
+.btn-pardon{margin-left:auto;border-radius:8px;border:1px solid rgba(52,211,153,.35);background:rgba(52,211,153,.12);padding:6px 11px;font-size:.8rem;font-weight:500;color:var(--badge-emerald-text)}
+.btn-pardon:hover:not(:disabled){border-color:rgba(52,211,153,.55);background:rgba(52,211,153,.2)}
+.btn-danger-icon{border-radius:8px;border:1px solid rgba(248,113,113,.3);background:rgba(248,113,113,.1);padding:7px 9px;color:var(--badge-red-text)}
+.btn-danger-icon:hover:not(:disabled){border-color:rgba(248,113,113,.5);background:rgba(248,113,113,.2)}
+.btn-compact{padding:6px 12px;font-size:.78rem}
+.notice{border-radius:10px;border:1px solid var(--border-color);padding:9px 12px;font-size:.82rem}
+.notice.err{border-color:rgba(248,113,113,.4);background:rgba(248,113,113,.1);color:var(--badge-red-text)}
+.notice.ok{border-color:rgba(52,211,153,.35);background:rgba(52,211,153,.1);color:var(--badge-emerald-text)}
+.ro-note{margin:0;font-size:.82rem;color:var(--text-muted)}
+.modal-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.62);backdrop-filter:blur(2px);display:flex;align-items:center;justify-content:center;padding:16px;z-index:20}
+.modal{width:100%;max-width:440px;border-radius:16px;border:1px solid var(--border-color);background:var(--bg-card);padding:20px;display:flex;flex-direction:column;gap:14px;box-shadow:0 20px 50px rgba(0,0,0,.45)}
+.modal-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.modal-head h3{margin:0;font-size:1.05rem;font-weight:700;color:var(--text-main)}
+.modal-close{min-height:auto;width:30px;height:30px;padding:0;border-radius:8px;border:1px solid transparent;background:transparent;color:var(--text-muted);display:flex;align-items:center;justify-content:center}
+.modal-close:hover:not(:disabled){background:var(--bg-elevated);border-color:var(--border-color);color:var(--text-main)}
+.modal-desc{margin:0;font-size:.875rem;color:var(--text-muted)}
 .modal-actions{display:flex;flex-direction:column;gap:8px}
-.modal-actions button{width:100%;text-align:left;justify-content:flex-start;display:flex;align-items:center;gap:8px;padding:9px 12px}
-.confirm-box{border:1px solid rgba(248,113,113,.35);border-radius:10px;background:rgba(248,113,113,.08);padding:10px;display:flex;flex-direction:column;gap:8px;font-size:.82rem}
-.confirm-btns{display:flex;gap:8px;justify-content:flex-end}
+.action-btn{min-height:auto;width:100%;display:flex;align-items:center;justify-content:flex-start;gap:10px;border-radius:12px;border:1px solid var(--border-color);background:var(--bg-elevated);padding:10px 14px;font-size:.875rem;font-weight:500;color:var(--text-main);cursor:pointer;text-align:left}
+.action-btn:hover:not(:disabled){border-color:rgba(100,108,255,.45);background:var(--bg-elevated-hover)}
+.action-btn.warn{border-color:rgba(245,158,11,.3);background:rgba(245,158,11,.1);color:var(--badge-amber-text)}
+.action-btn.warn:hover:not(:disabled){border-color:rgba(245,158,11,.5);background:rgba(245,158,11,.2)}
+.action-btn.danger{border-color:rgba(239,68,68,.3);background:rgba(239,68,68,.1);color:var(--badge-red-text)}
+.action-btn.danger:hover:not(:disabled){border-color:rgba(239,68,68,.5);background:rgba(239,68,68,.2)}
+.confirm-box{border-radius:12px;border:1px solid rgba(239,68,68,.35);background:rgba(239,68,68,.08);padding:12px;display:flex;flex-direction:column;gap:10px;font-size:.82rem;color:var(--text-main)}
+.confirm-btns{display:flex;justify-content:flex-end;gap:8px}
 </style>
 </head>
 <body>
-<div id="app">
-  <section class="card">
-    <div class="head-row">
-      <div class="head-copy">
-        <h2 id="title"></h2>
-        <p id="subtitle"></p>
-      </div>
-      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;flex:1 1 260px;justify-content:flex-end">
-        <div class="search-wrap">
-          <input id="searchInput" type="search" autocomplete="off">
-        </div>
-        <button id="refreshBtn" type="button"></button>
-      </div>
-    </div>
-    <div class="filters" id="filters"></div>
-    <div id="statusBanner" class="banner" hidden></div>
-    <div id="readonlyBanner" class="banner" hidden></div>
-  </section>
+<div class="panel">
+  <div class="panel-head">
+    <h2 id="title" class="panel-title"></h2>
+    <span id="onlineCounter" class="online-count"></span>
+  </div>
 
-  <section id="contentArea"></section>
+  <div class="controls">
+    <label class="search-box">
+      <span id="searchIconSlot" style="display:flex;align-items:center"></span>
+      <input id="searchInput" type="text" autocomplete="off">
+    </label>
+    <div id="filters" class="filters"></div>
+  </div>
+
+  <div id="statusBanner" class="notice" hidden></div>
+  <div id="contentArea"></div>
+  <p id="readonlyBanner" class="ro-note" hidden></p>
 </div>
 
 <div id="modalBackdrop" class="modal-backdrop" hidden>
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
     <div class="modal-head">
       <h3 id="modalTitle"></h3>
-      <button id="modalCloseBtn" type="button"></button>
+      <button id="modalCloseBtn" class="modal-close" type="button"></button>
     </div>
-    <p id="modalDesc" style="margin:0;font-size:.84rem;color:var(--text-muted)"></p>
+    <p id="modalDesc" class="modal-desc"></p>
     <div class="modal-actions" id="modalActions"></div>
     <div id="deleteConfirmBox" class="confirm-box" hidden>
       <span id="deleteConfirmText"></span>
       <div class="confirm-btns">
-        <button id="cancelDeleteBtn" type="button"></button>
-        <button id="confirmDeleteBtn" type="button" class="btn-danger"></button>
+        <button id="cancelDeleteBtn" type="button" class="btn btn-secondary btn-compact"></button>
+        <button id="confirmDeleteBtn" type="button" class="btn btn-danger-icon btn-compact"></button>
       </div>
     </div>
   </div>
@@ -103,48 +129,76 @@ body{margin:0;padding:0;display:flex;flex-direction:column;gap:14px}
 <script>
 'use strict';
 (function(){
+const SVG_NS='http://www.w3.org/2000/svg';
 const STEVE_SVG='data:image/svg+xml;utf8,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8" shape-rendering="crispEdges"><rect width="8" height="8" fill="#4f3524"/><rect x="0" y="2" width="8" height="6" fill="#d39e7a"/><rect x="1" y="4" width="1" height="1" fill="#fff"/><rect x="2" y="4" width="1" height="1" fill="#3b2f6c"/><rect x="5" y="4" width="1" height="1" fill="#3b2f6c"/><rect x="6" y="4" width="1" height="1" fill="#fff"/><rect x="3" y="5" width="2" height="1" fill="#a86d52"/><rect x="2" y="6" width="4" height="2" fill="#5e3a27"/><rect x="3" y="6" width="2" height="1" fill="#b4755d"/></svg>');
+
+const ICONS={
+  search:[['circle',{cx:'11',cy:'11',r:'8'}],['path',{d:'m21 21-4.3-4.3'}]],
+  shieldCheck:[['path',{d:'M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z'}],['path',{d:'m9 12 2 2 4-4'}]],
+  shield:[['path',{d:'M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z'}]],
+  plus:[['path',{d:'M5 12h14'}],['path',{d:'M12 5v14'}]],
+  trash:[['path',{d:'M3 6h18'}],['path',{d:'M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6'}],['path',{d:'M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2'}],['line',{x1:'10',x2:'10',y1:'11',y2:'17'}],['line',{x1:'14',x2:'14',y1:'11',y2:'17'}]],
+  ban:[['circle',{cx:'12',cy:'12',r:'10'}],['path',{d:'m4.9 4.9 14.2 14.2'}]],
+  globe:[['circle',{cx:'12',cy:'12',r:'10'}],['path',{d:'M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20'}],['path',{d:'M2 12h20'}]],
+  userX:[['path',{d:'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2'}],['circle',{cx:'9',cy:'7',r:'4'}],['line',{x1:'17',x2:'22',y1:'8',y2:'13'}],['line',{x1:'22',x2:'17',y1:'8',y2:'13'}]],
+  close:[['path',{d:'M18 6 6 18'}],['path',{d:'m6 6 12 12'}]]
+};
+
+function icon(name,size,color){
+  const svg=document.createElementNS(SVG_NS,'svg');
+  svg.setAttribute('width',String(size||16));
+  svg.setAttribute('height',String(size||16));
+  svg.setAttribute('viewBox','0 0 24 24');
+  svg.setAttribute('fill','none');
+  svg.setAttribute('stroke',color||'currentColor');
+  svg.setAttribute('stroke-width','2');
+  svg.setAttribute('stroke-linecap','round');
+  svg.setAttribute('stroke-linejoin','round');
+  svg.setAttribute('aria-hidden','true');
+  svg.style.flexShrink='0';
+  for(const [tag,attrs] of (ICONS[name]||[])){
+    const node=document.createElementNS(SVG_NS,tag);
+    for(const [k,v] of Object.entries(attrs))node.setAttribute(k,v);
+    svg.appendChild(node);
+  }
+  return svg;
+}
 
 const I18N={
   en:{
     title:'Player Management',
-    subtitle:'View online players, operators, whitelist access, and moderation lists.',
+    onlineSummary:'Online {online}/{max}',
     search:'Search players...',
-    refresh:'Refresh',
     loading:'Loading players...',
     filterAll:'All',
     filterAdmins:'Admins',
     filterWhitelist:'Whitelist',
     filterBanned:'Banned',
-    onlinePlayers:'Online Players',
-    operators:'Operators',
-    whitelistTitle:'Whitelist',
+    whitelistLabel:'Whitelist:',
     whitelistEnabled:'Enabled',
     whitelistDisabled:'Disabled',
     enableWhitelist:'Enable Whitelist',
     disableWhitelist:'Disable Whitelist',
     addPlayerPlaceholder:'Player username (e.g. Notch)',
     addPlayer:'Add Player',
-    whitelistStoppedHint:'Start the server to add players to the whitelist (Minecraft resolves player UUIDs while running). You can still enable/disable the whitelist or remove players while stopped.',
-    noOnline:'No players online',
-    noOperators:'No operators configured',
+    whitelistStoppedHint:'Start the server to add players to the whitelist (Minecraft resolves their official UUID automatically). You can still enable/disable the whitelist or remove players while stopped.',
+    noPlayers:'No players found',
+    noOperators:'No operators found',
     noWhitelist:'No whitelisted players',
-    bannedPlayers:'Banned Players',
-    noBannedPlayers:'No banned players',
-    bannedIPs:'Banned IPs',
-    noBannedIPs:'No banned IP addresses',
+    noBanned:'No banned entries',
     pardon:'Pardon',
-    removeWhitelist:'Remove from whitelist',
+    removeWhitelist:'Remove {name} from whitelist',
     onlineBadge:'Online',
     offlineBadge:'Offline',
     noUuid:'No UUID available',
-    noReason:'No reason recorded',
-    readonlyBanner:'You can view players, but moderation actions require console write permission.',
+    bannedPlayerFallback:'Banned player',
+    bannedIpFallback:'Banned IP',
+    readonlyBanner:'You can view players, but moderation actions require console permission.',
     modalTitle:'Player Actions',
-    modalDesc:'Select an action for {name}.',
+    modalDescPrefix:'Select an action for ',
     close:'Close',
     kick:'Kick Player',
-    offlineKickHint:'Player is offline and cannot be kicked.',
+    offlineKickHint:'Player is offline, cannot be kicked.',
     makeOp:'Make Operator',
     removeOp:'Remove Operator',
     addWl:'Add to Whitelist',
@@ -156,7 +210,7 @@ const I18N={
     deleteConfirm:'Delete {name} playerdata file from world/playerdata? This cannot be undone.',
     cancel:'Cancel',
     confirmDelete:'Delete',
-    runningRequired:'Start the server to run player moderation commands.',
+    runningRequired:'Start the server to run console commands.',
     actionSuccess:'Command sent: {detail}',
     wlToggledOn:'Whitelist enabled.',
     wlToggledOff:'Whitelist disabled.',
@@ -166,43 +220,38 @@ const I18N={
   },
   es:{
     title:'Gestión de jugadores',
-    subtitle:'Consulta jugadores conectados, operadores, lista blanca y baneos.',
+    onlineSummary:'En línea {online}/{max}',
     search:'Buscar jugadores...',
-    refresh:'Actualizar',
     loading:'Cargando jugadores...',
     filterAll:'Todos',
-    filterAdmins:'Administradores',
+    filterAdmins:'Admins',
     filterWhitelist:'Lista blanca',
     filterBanned:'Baneados',
-    onlinePlayers:'Jugadores en línea',
-    operators:'Operadores',
-    whitelistTitle:'Lista blanca',
+    whitelistLabel:'Lista blanca:',
     whitelistEnabled:'Activada',
     whitelistDisabled:'Desactivada',
     enableWhitelist:'Activar lista blanca',
     disableWhitelist:'Desactivar lista blanca',
-    addPlayerPlaceholder:'Usuario de Minecraft (ej. Notch)',
+    addPlayerPlaceholder:'Nombre del jugador (ej. Notch)',
     addPlayer:'Añadir jugador',
-    whitelistStoppedHint:'Inicia el servidor para añadir jugadores a la lista blanca (Minecraft resuelve los UUID en ejecución). Puedes activar/desactivar la lista blanca o quitar jugadores con el servidor detenido.',
-    noOnline:'No hay jugadores en línea',
-    noOperators:'No hay operadores configurados',
+    whitelistStoppedHint:'Inicia el servidor para añadir jugadores a la lista blanca (Minecraft resuelve su UUID oficial automáticamente). Aún puedes activar/desactivar la lista blanca o quitar jugadores mientras está detenido.',
+    noPlayers:'No se encontraron jugadores',
+    noOperators:'No se encontraron operadores',
     noWhitelist:'No hay jugadores en la lista blanca',
-    bannedPlayers:'Jugadores baneados',
-    noBannedPlayers:'No hay jugadores baneados',
-    bannedIPs:'IPs baneadas',
-    noBannedIPs:'No hay direcciones IP baneadas',
+    noBanned:'No hay registros baneados',
     pardon:'Indultar',
-    removeWhitelist:'Quitar de lista blanca',
+    removeWhitelist:'Quitar a {name} de la lista blanca',
     onlineBadge:'En línea',
     offlineBadge:'Desconectado',
     noUuid:'Sin UUID disponible',
-    noReason:'Sin motivo registrado',
-    readonlyBanner:'Puedes ver los jugadores, pero las acciones requieren permiso de escritura en consola.',
+    bannedPlayerFallback:'Jugador baneado',
+    bannedIpFallback:'IP baneada',
+    readonlyBanner:'Puedes ver los jugadores, pero las acciones requieren permiso de consola.',
     modalTitle:'Acciones de jugador',
-    modalDesc:'Selecciona una acción para {name}.',
+    modalDescPrefix:'Selecciona una acción para ',
     close:'Cerrar',
     kick:'Expulsar jugador',
-    offlineKickHint:'El jugador está desconectado.',
+    offlineKickHint:'El jugador está desconectado, no se puede expulsar.',
     makeOp:'Hacer operador',
     removeOp:'Quitar operador',
     addWl:'Añadir a lista blanca',
@@ -214,7 +263,7 @@ const I18N={
     deleteConfirm:'¿Eliminar el archivo playerdata de {name}? Esta acción no se puede deshacer.',
     cancel:'Cancelar',
     confirmDelete:'Eliminar',
-    runningRequired:'Inicia el servidor para ejecutar comandos sobre jugadores.',
+    runningRequired:'Inicia el servidor para ejecutar comandos en consola.',
     actionSuccess:'Comando enviado: {detail}',
     wlToggledOn:'Lista blanca activada.',
     wlToggledOff:'Lista blanca desactivada.',
@@ -272,12 +321,12 @@ function renderNotice(){
   const b=document.getElementById('statusBanner');
   if(!notice.text){b.hidden=true;b.textContent='';return;}
   b.hidden=false;
-  b.className='banner'+(notice.kind==='err'?' err':notice.kind==='ok'?' ok':'');
+  b.className='notice'+(notice.kind==='err'?' err':notice.kind==='ok'?' ok':'');
   b.textContent=notice.text;
 }
 
 function normalizePlayerLists(){
-  if(!state)return {online:[],ops:[],wl:[],banned:[],opNames:new Set(),opUuids:new Set(),wlNames:new Set(),wlUuids:new Set()};
+  if(!state)return {online:[],ops:[],wl:[],banned:[],allOnline:0,allOps:0,allWl:0,allBanned:0,opNames:new Set(),opUuids:new Set(),wlNames:new Set(),wlUuids:new Set()};
   const onlineRaw=Array.isArray(state.online)?state.online:[];
   const opsRaw=Array.isArray(state.operators)?state.operators:[];
   const wlRaw=Array.isArray(state.whitelist)?state.whitelist:[];
@@ -299,11 +348,11 @@ function normalizePlayerLists(){
 
   const online=onlineRaw.map(p=>({name:p.name||p.id||'Player',uuid:p.id||'',isOnline:true})).filter(p=>match(p.name,p.uuid)).sort(sortOnline);
   const ops=opsRaw.map((o,i)=>({name:o.name||o.uuid||('Operator '+(i+1)),uuid:o.uuid||'',isOnline:isOnline(o.name,o.uuid)})).filter(p=>match(p.name,p.uuid)).sort(sortOnline);
-  const wl=wlRaw.map((w,i)=>({name:w.name||w.uuid||('Player '+(i+1)),uuid:w.uuid||'',isOnline:isOnline(w.name,w.uuid)})).filter(p=>match(p.name,p.uuid)).sort(sortOnline);
+  const wl=wlRaw.map((w,i)=>({name:w.name||w.uuid||('Player '+(i+1)),uuid:w.uuid||'',isOnline:isOnline(w.name,w.uuid)})).filter(p=>match(p.name,w.uuid)).sort(sortOnline);
 
   const banned=[
-    ...bpRaw.map(b=>({kind:'player',label:b.name||b.uuid||'Unknown',uuid:b.uuid||'',detail:b.reason||t('noReason')})),
-    ...biRaw.map(b=>({kind:'ip',label:b.ip||'Unknown IP',uuid:'',detail:b.reason||t('noReason')}))
+    ...bpRaw.map(b=>({kind:'player',label:b.name||b.uuid||t('bannedPlayerFallback'),uuid:b.uuid||'',detail:b.uuid||b.reason||b.source||t('bannedPlayerFallback')})),
+    ...biRaw.map(b=>({kind:'ip',label:b.ip||t('bannedIpFallback'),uuid:'',detail:b.reason||b.source||t('bannedIpFallback')}))
   ].filter(b=>match(b.label,b.uuid,b.detail));
 
   return {online,ops,wl,banned,allOnline:onlineRaw.length,allOps:opsRaw.length,allWl:wlRaw.length,allBanned:bpRaw.length+biRaw.length,opNames,opUuids,wlNames,wlUuids};
@@ -315,14 +364,15 @@ function avatarSrc(player){
   return avatars[key]||STEVE_SVG;
 }
 
-function makePlayerRow(player,lists,isOperatorCard){
-  const li=el('li','row'+((state&&state.canModerate)?' clickable':''));
+function makePlayerRow(player,lists,isOperatorList){
+  const canMod=Boolean(state&&state.canModerate);
+  const li=el('li','row'+(canMod?' clickable':''));
   const btn=el('button','row-btn');
   btn.type='button';
-  btn.disabled=!(state&&state.canModerate);
+  btn.disabled=!canMod;
 
   const img=el('img','avatar');
-  img.alt=player.name;
+  img.alt=player.name+' avatar';
   img.src=avatarSrc(player);
   img.addEventListener('error',()=>{if(img.src!==STEVE_SVG)img.src=STEVE_SVG;});
 
@@ -330,44 +380,37 @@ function makePlayerRow(player,lists,isOperatorCard){
   meta.appendChild(el('strong','',player.name));
   meta.appendChild(el('small','',player.uuid||t('noUuid')));
 
-  const badge=el('span','badge '+(player.isOnline?'ok':''),player.isOnline?t('onlineBadge'):t('offlineBadge'));
+  const badge=el('span','pill '+(player.isOnline?'online':''),player.isOnline?t('onlineBadge'):t('offlineBadge'));
 
   btn.append(img,meta,badge);
-  btn.addEventListener('click',()=>openPlayerModal(player,lists,isOperatorCard));
+  btn.addEventListener('click',()=>openPlayerModal(player,lists,isOperatorList));
   li.appendChild(btn);
   return li;
 }
 
-function renderListCard(title,countLabel,items,emptyText,lists,isOperatorCard){
-  const card=el('section','card');
-  const head=el('div','section-head');
-  head.appendChild(el('h3','',title));
-  head.appendChild(el('span','badge',countLabel));
-  card.appendChild(head);
-  if(!items.length){
-    card.appendChild(el('div','empty',emptyText));
-    return card;
-  }
+function renderPlayerList(items,emptyText,lists,isOperatorList){
+  if(!items.length)return el('div','empty',emptyText);
   const ul=el('ul','list');
-  for(const item of items)ul.appendChild(makePlayerRow(item,lists,isOperatorCard));
-  card.appendChild(ul);
-  return card;
+  for(const item of items)ul.appendChild(makePlayerRow(item,lists,isOperatorList));
+  return ul;
 }
 
-function renderWhitelistCard(lists){
-  const card=el('section','card');
+function renderWhitelistSection(lists){
+  const wrap=el('div','wl-wrap');
   const canMod=Boolean(state&&state.canModerate);
   const running=Boolean(state&&state.running);
   const enabled=Boolean(state&&state.whitelistEnabled);
 
   const bar=el('div','wl-bar');
-  const st=el('div','wl-state');
-  st.appendChild(el('strong','',t('whitelistTitle')));
-  st.appendChild(el('span','badge '+(enabled?'ok':''),enabled?t('whitelistEnabled'):t('whitelistDisabled')));
+  const st=el('div','wl-status');
+  st.appendChild(icon('shieldCheck',16,enabled?'#34d399':'var(--text-muted)'));
+  const lbl=el('span','',t('whitelistLabel')+' ');
+  lbl.appendChild(el('strong',enabled?'enabled':'disabled',enabled?t('whitelistEnabled'):t('whitelistDisabled')));
+  st.appendChild(lbl);
   bar.appendChild(st);
 
   if(canMod){
-    const toggle=el('button',enabled?'btn-danger':'btn-primary',enabled?t('disableWhitelist'):t('enableWhitelist'));
+    const toggle=el('button','btn btn-compact '+(enabled?'btn-secondary':'btn-primary'),enabled?t('disableWhitelist'):t('enableWhitelist'));
     toggle.type='button';
     toggle.disabled=hostBusy||actionBusy;
     toggle.addEventListener('click',async()=>{
@@ -378,50 +421,65 @@ function renderWhitelistCard(lists){
     });
     bar.appendChild(toggle);
   }
-  card.appendChild(bar);
+  wrap.appendChild(bar);
 
   if(canMod){
-    if(running){
-      const form=el('form','wl-form');
-      const input=document.createElement('input');
-      input.type='text';
-      input.maxLength=16;
-      input.placeholder=t('addPlayerPlaceholder');
-      input.disabled=hostBusy||actionBusy;
-      const addBtn=el('button','btn-primary',t('addPlayer'));
-      addBtn.type='submit';
-      addBtn.disabled=hostBusy||actionBusy;
-      form.addEventListener('submit',async(e)=>{
-        e.preventDefault();
-        const name=input.value.trim();
-        if(!name)return;
-        await runMutation(async()=>{
-          await rpc('players.whitelist.add',{name});
-          input.value='';
-          showNotice('ok',t('wlAdded',{name}));
-        });
+    const form=el('form','wl-form');
+    const row=el('div','wl-form-row');
+    const input=el('input','wl-input');
+    input.type='text';
+    input.maxLength=16;
+    input.placeholder=t('addPlayerPlaceholder');
+    input.disabled=hostBusy||actionBusy||!running;
+
+    const addBtn=el('button','btn btn-primary');
+    addBtn.type='submit';
+    addBtn.disabled=hostBusy||actionBusy||!running;
+    addBtn.append(icon('plus',14),document.createTextNode(t('addPlayer')));
+
+    form.addEventListener('submit',async(e)=>{
+      e.preventDefault();
+      const name=input.value.trim();
+      if(!name)return;
+      await runMutation(async()=>{
+        await rpc('players.whitelist.add',{name});
+        input.value='';
+        showNotice('ok',t('wlAdded',{name}));
       });
-      form.append(input,addBtn);
-      card.appendChild(form);
-    }else{
-      card.appendChild(el('div','banner',t('whitelistStoppedHint')));
-    }
+    });
+    row.append(input,addBtn);
+    form.appendChild(row);
+    if(!running)form.appendChild(el('p','wl-hint',t('whitelistStoppedHint')));
+    wrap.appendChild(form);
   }
 
   if(!lists.wl.length){
-    card.appendChild(el('div','empty',t('noWhitelist')));
-    return card;
+    wrap.appendChild(el('div','empty',t('noWhitelist')));
+    return wrap;
   }
 
   const ul=el('ul','list');
   for(const item of lists.wl){
-    const li=makePlayerRow(item,lists,false);
+    const li=el('li','row');
+    const img=el('img','avatar');
+    img.alt=item.name+' avatar';
+    img.src=avatarSrc(item);
+    img.addEventListener('error',()=>{if(img.src!==STEVE_SVG)img.src=STEVE_SVG;});
+
+    const meta=el('div','row-meta');
+    meta.appendChild(el('strong','',item.name));
+    meta.appendChild(el('small','',item.uuid||t('noUuid')));
+
+    const badge=el('span','pill '+(item.isOnline?'online':''),item.isOnline?t('onlineBadge'):t('offlineBadge'));
+    li.append(img,meta,badge);
+
     if(canMod){
-      const rem=el('button','btn-danger','✕');
+      const rem=el('button','btn btn-danger-icon btn-compact');
       rem.type='button';
-      rem.title=t('removeWhitelist');
-      rem.setAttribute('aria-label',t('removeWhitelist')+': '+item.name);
+      rem.setAttribute('aria-label',t('removeWhitelist',{name:item.name}));
+      rem.title=t('removeWhitelist',{name:item.name});
       rem.disabled=hostBusy||actionBusy;
+      rem.appendChild(icon('trash',14));
       rem.addEventListener('click',async()=>{
         await runMutation(async()=>{
           await rpc('players.whitelist.remove',{name:item.name,uuid:item.uuid});
@@ -432,55 +490,45 @@ function renderWhitelistCard(lists){
     }
     ul.appendChild(li);
   }
-  card.appendChild(ul);
-  return card;
+  wrap.appendChild(ul);
+  return wrap;
 }
 
-function renderBannedCard(title,items,emptyText){
-  const card=el('section','card');
-  const head=el('div','section-head');
-  head.appendChild(el('h3','',title));
-  head.appendChild(el('span','badge danger',String(items.length)));
-  card.appendChild(head);
-  if(!items.length){
-    card.appendChild(el('div','empty',emptyText));
-    return card;
-  }
+function renderBannedList(items){
+  if(!items.length)return el('div','empty',t('noBanned'));
   const canMod=Boolean(state&&state.canModerate);
   const running=Boolean(state&&state.running);
   const ul=el('ul','list');
   for(const b of items){
     const li=el('li','row');
+    const ibox=el('div','icon-box');
+    ibox.appendChild(icon(b.kind==='player'?'ban':'globe',16));
     const meta=el('div','row-meta');
     meta.appendChild(el('strong','',b.label));
     meta.appendChild(el('small','',b.detail));
-    li.appendChild(meta);
-    if(canMod){
-      const btn=el('button','btn-primary',t('pardon'));
-      btn.type='button';
-      btn.disabled=hostBusy||actionBusy||!running;
-      if(!running)btn.title=t('runningRequired');
-      btn.addEventListener('click',async()=>{
-        await runMutation(async()=>{
-          await rpc('players.pardon',{kind:b.kind,target:b.label});
-          showNotice('ok',t('actionSuccess',{detail:'pardon '+b.label}));
-        });
+    const btn=el('button','btn btn-pardon',t('pardon'));
+    btn.type='button';
+    btn.disabled=!canMod||hostBusy||actionBusy||!running;
+    if(!running)btn.title=t('runningRequired');
+    btn.addEventListener('click',async()=>{
+      await runMutation(async()=>{
+        await rpc('players.pardon',{kind:b.kind,target:b.label});
+        showNotice('ok',t('actionSuccess',{detail:'pardon '+b.label}));
       });
-      li.appendChild(btn);
-    }
+    });
+    li.append(ibox,meta,btn);
     ul.appendChild(li);
   }
-  card.appendChild(ul);
-  return card;
+  return ul;
 }
 
-function openPlayerModal(player,lists,isOperatorCard){
+function openPlayerModal(player,lists,isOperatorList){
   const inSet=(names,uuids)=>Boolean((player.name&&names.has(player.name.toLowerCase()))||(player.uuid&&uuids.has(player.uuid.toLowerCase())));
   selectedPlayer={
     name:player.name,
     uuid:player.uuid||'',
     isOnline:player.isOnline,
-    isOperator:isOperatorCard||inSet(lists.opNames,lists.opUuids),
+    isOperator:isOperatorList||inSet(lists.opNames,lists.opUuids),
     isWhitelisted:inSet(lists.wlNames,lists.wlUuids)
   };
   confirmDelete=false;
@@ -490,29 +538,44 @@ function openPlayerModal(player,lists,isOperatorCard){
 function closeModal(){
   selectedPlayer=null;
   confirmDelete=false;
+  document.body.classList.remove('modal-open');
   document.getElementById('modalBackdrop').hidden=true;
 }
 
 function renderModal(){
   const backdrop=document.getElementById('modalBackdrop');
-  if(!selectedPlayer){backdrop.hidden=true;return;}
+  if(!selectedPlayer){
+    document.body.classList.remove('modal-open');
+    backdrop.hidden=true;
+    return;
+  }
+  document.body.classList.add('modal-open');
   backdrop.hidden=false;
 
   document.getElementById('modalTitle').textContent=t('modalTitle');
-  document.getElementById('modalCloseBtn').textContent=t('close');
-  document.getElementById('modalDesc').textContent=t('modalDesc',{name:selectedPlayer.name});
+  const closeBtn=document.getElementById('modalCloseBtn');
+  closeBtn.replaceChildren(icon('close',16));
+  closeBtn.setAttribute('aria-label',t('close'));
+
+  const desc=document.getElementById('modalDesc');
+  desc.replaceChildren(
+    document.createTextNode(t('modalDescPrefix')),
+    el('strong','',selectedPlayer.name),
+    document.createTextNode('.')
+  );
 
   const box=document.getElementById('modalActions');
   box.replaceChildren();
   const running=Boolean(state&&state.running);
   const disabled=hostBusy||actionBusy;
 
-  const addCmdBtn=(cls,label,action,needOnline)=>{
-    const btn=el('button',cls,label);
+  const addCmdBtn=(cls,iconName,iconColor,label,action,needOnline)=>{
+    const btn=el('button','action-btn'+(cls?' '+cls:''));
     btn.type='button';
     btn.disabled=disabled||!running||(needOnline&&!selectedPlayer.isOnline);
     if(!running)btn.title=t('runningRequired');
     else if(needOnline&&!selectedPlayer.isOnline)btn.title=t('offlineKickHint');
+    btn.append(icon(iconName,16,iconColor),document.createTextNode(label));
     btn.addEventListener('click',async()=>{
       const target=selectedPlayer.name;
       closeModal();
@@ -524,16 +587,17 @@ function renderModal(){
     box.appendChild(btn);
   };
 
-  addCmdBtn('',t('kick'),'kick',true);
-  addCmdBtn('',selectedPlayer.isOperator?t('removeOp'):t('makeOp'),selectedPlayer.isOperator?'deop':'op',false);
-  addCmdBtn('',selectedPlayer.isWhitelisted?t('removeWl'):t('addWl'),selectedPlayer.isWhitelisted?'whitelist-remove':'whitelist-add',false);
-  addCmdBtn('btn-warn',t('ban'),'ban',false);
-  addCmdBtn('btn-warn',t('banIp'),'ban-ip',false);
+  addCmdBtn('','userX','var(--text-muted)',t('kick'),'kick',true);
+  addCmdBtn('','shield','var(--primary)',selectedPlayer.isOperator?t('removeOp'):t('makeOp'),selectedPlayer.isOperator?'deop':'op',false);
+  addCmdBtn('','shieldCheck','#34d399',selectedPlayer.isWhitelisted?t('removeWl'):t('addWl'),selectedPlayer.isWhitelisted?'whitelist-remove':'whitelist-add',false);
+  addCmdBtn('warn','ban','',t('ban'),'ban',false);
+  addCmdBtn('warn','globe','',t('banIp'),'ban-ip',false);
 
-  const delBtn=el('button','btn-danger',t('deleteData'));
+  const delBtn=el('button','action-btn danger');
   delBtn.type='button';
   delBtn.disabled=disabled||!selectedPlayer.uuid;
   if(!selectedPlayer.uuid)delBtn.title=t('deleteDataNoUuid');
+  delBtn.append(icon('trash',16),document.createTextNode(t('deleteData')));
   delBtn.addEventListener('click',()=>{confirmDelete=true;renderModal();});
   box.appendChild(delBtn);
 
@@ -553,10 +617,8 @@ function renderModal(){
 function render(){
   document.documentElement.lang=locale;
   document.getElementById('title').textContent=t('title');
-  document.getElementById('subtitle').textContent=t('subtitle');
   document.getElementById('searchInput').placeholder=t('search');
-  document.getElementById('refreshBtn').textContent=t('refresh');
-  document.getElementById('refreshBtn').disabled=hostBusy||actionBusy;
+  document.getElementById('onlineCounter').textContent=state?t('onlineSummary',{online:state.onlinePlayers,max:state.maxPlayers}):'';
   renderNotice();
 
   const ro=document.getElementById('readonlyBanner');
@@ -573,7 +635,7 @@ function render(){
     ['banned',t('filterBanned')+' ('+lists.allBanned+')']
   ];
   for(const [id,label] of tabs){
-    const btn=el('button','filter-btn'+(filter===id?' active':''),label);
+    const btn=el('button','filter-pill'+(filter===id?' active':''),label);
     btn.type='button';
     btn.addEventListener('click',()=>{filter=id;render();});
     filterBar.appendChild(btn);
@@ -582,26 +644,18 @@ function render(){
   const content=document.getElementById('contentArea');
   content.replaceChildren();
   if(!state){
-    content.appendChild(el('div','card',t('loading')));
+    content.appendChild(el('div','empty',t('loading')));
     return;
   }
 
   if(filter==='all'){
-    const grid=el('div','grid');
-    grid.appendChild(renderListCard(t('onlinePlayers'),state.onlinePlayers+' / '+state.maxPlayers,lists.online,t('noOnline'),lists,false));
-    grid.appendChild(renderListCard(t('operators'),String(lists.ops.length),lists.ops,t('noOperators'),lists,true));
-    content.appendChild(grid);
+    content.appendChild(renderPlayerList(lists.online,t('noPlayers'),lists,false));
   }else if(filter==='admins'){
-    content.appendChild(renderListCard(t('operators'),String(lists.ops.length),lists.ops,t('noOperators'),lists,true));
+    content.appendChild(renderPlayerList(lists.ops,t('noOperators'),lists,true));
   }else if(filter==='whitelist'){
-    content.appendChild(renderWhitelistCard(lists));
+    content.appendChild(renderWhitelistSection(lists));
   }else if(filter==='banned'){
-    const bannedPlayers=lists.banned.filter(b=>b.kind==='player');
-    const bannedIPs=lists.banned.filter(b=>b.kind==='ip');
-    const grid=el('div','grid');
-    grid.appendChild(renderBannedCard(t('bannedPlayers'),bannedPlayers,t('noBannedPlayers')));
-    grid.appendChild(renderBannedCard(t('bannedIPs'),bannedIPs,t('noBannedIPs')));
-    content.appendChild(grid);
+    content.appendChild(renderBannedList(lists.banned));
   }
   renderModal();
 }
@@ -621,7 +675,7 @@ async function runMutation(fn){
   render();
   try{
     await fn();
-    setTimeout(()=>{void refreshState();},500);
+    setTimeout(()=>{void refreshState();},600);
     await refreshState();
   }catch(err){
     showNotice('err',(err&&err.message)||'Operation failed');
@@ -631,8 +685,8 @@ async function runMutation(fn){
   }
 }
 
+document.getElementById('searchIconSlot').appendChild(icon('search',16));
 document.getElementById('searchInput').addEventListener('input',e=>{search=e.target.value;render();});
-document.getElementById('refreshBtn').addEventListener('click',()=>{notice={kind:'',text:''};void refreshState();});
 document.getElementById('modalCloseBtn').addEventListener('click',closeModal);
 document.getElementById('modalBackdrop').addEventListener('click',e=>{if(e.target.id==='modalBackdrop')closeModal();});
 document.getElementById('cancelDeleteBtn').addEventListener('click',()=>{confirmDelete=false;renderModal();});
