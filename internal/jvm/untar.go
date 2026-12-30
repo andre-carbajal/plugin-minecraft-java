@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"strings"
 )
 
 func Untar(src, dest string) error {
@@ -37,15 +39,19 @@ func Untar(src, dest string) error {
 }
 
 func extractTarEntry(tr *tar.Reader, header *tar.Header, dest string) error {
-	if header.Typeflag == tar.TypeSymlink || header.Typeflag == tar.TypeLink {
-		return fmt.Errorf("symlink entries are not allowed in tar archive: %s", header.Name)
-	}
 	target, err := safeArchiveTarget(dest, header.Name)
 	if err != nil {
 		return err
 	}
 
 	switch header.Typeflag {
+	case tar.TypeSymlink:
+		return validateTarSymlink(dest, target, header)
+	case tar.TypeLink:
+		if _, err := safeArchiveTarget(dest, header.Linkname); err != nil {
+			return fmt.Errorf("hardlink escapes archive destination: %s -> %s", header.Name, header.Linkname)
+		}
+		return nil
 	case tar.TypeDir:
 		return os.MkdirAll(target, 0755)
 	case tar.TypeReg:
@@ -53,4 +59,18 @@ func extractTarEntry(tr *tar.Reader, header *tar.Header, dest string) error {
 	default:
 		return nil
 	}
+}
+
+func validateTarSymlink(dest, target string, header *tar.Header) error {
+	if strings.ContainsRune(header.Linkname, '\\') || filepath.IsAbs(header.Linkname) {
+		return fmt.Errorf("unsafe symlink entry in tar archive: %s -> %s", header.Name, header.Linkname)
+	}
+	cleanDest := filepath.Clean(dest)
+	resolved := filepath.Clean(filepath.Join(filepath.Dir(target), filepath.FromSlash(header.Linkname)))
+	if resolved != cleanDest && !strings.HasPrefix(resolved, cleanDest+string(os.PathSeparator)) {
+		return fmt.Errorf("symlink escapes archive destination: %s -> %s", header.Name, header.Linkname)
+	}
+	// Skip creating benign intra-archive symlinks (e.g., Adoptium legal/ notices)
+	// so subsequent entries cannot follow symlinks on disk.
+	return nil
 }

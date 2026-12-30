@@ -127,6 +127,29 @@ func TestUntarRejectsSymlinksAndTraversal(t *testing.T) {
 		t.Fatalf("expected symlink error, got %v", err)
 	}
 
+	escapingSymlinkTar := filepath.Join(dir, "escaping-symlink.tar.gz")
+	buildTestTarGzFile(t, escapingSymlinkTar, []struct {
+		hdr  tar.Header
+		body string
+	}{
+		{hdr: tar.Header{Name: "sub/evil", Typeflag: tar.TypeSymlink, Linkname: "../../outside"}},
+	})
+	if err := Untar(escapingSymlinkTar, filepath.Join(dir, "out-esc")); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("expected escaping symlink error, got %v", err)
+	}
+
+	internalSymlinkTar := filepath.Join(dir, "internal-symlink.tar.gz")
+	buildTestTarGzFile(t, internalSymlinkTar, []struct {
+		hdr  tar.Header
+		body string
+	}{
+		{hdr: tar.Header{Name: "jre/legal/java.base/LICENSE", Typeflag: tar.TypeReg, Mode: 0644}, body: "ok"},
+		{hdr: tar.Header{Name: "jre/legal/jdk.compiler/LICENSE", Typeflag: tar.TypeSymlink, Linkname: "../java.base/LICENSE"}},
+	})
+	if err := Untar(internalSymlinkTar, filepath.Join(dir, "out-ok")); err != nil {
+		t.Fatalf("expected benign internal symlink to be safely skipped, got %v", err)
+	}
+
 	traversalTar := filepath.Join(dir, "traversal.tar.gz")
 	buildTestTarGzFile(t, traversalTar, []struct {
 		hdr  tar.Header
