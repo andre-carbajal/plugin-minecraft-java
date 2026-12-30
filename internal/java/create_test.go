@@ -13,7 +13,7 @@ import (
 
 func TestCreationContributionAndEmbeddedAsset(t *testing.T) {
 	m := Manifest()
-	if len(m.UI) != 1 || m.UI[0].Scope != "create" || m.UI[0].TypeID != ID || m.UI[0].Path != "create.html" || len(m.Operations) != 1 || m.Operations[0].Permission != "admin" {
+	if len(m.UI) < 1 || m.UI[0].Scope != "create" || m.UI[0].TypeID != ID || m.UI[0].Path != "create.html" || len(m.Operations) < 1 || m.Operations[0].Method != "create.options" || m.Operations[0].Permission != "admin" {
 		t.Fatalf("creation contract missing: %+v", m)
 	}
 	if len(m.UI[0].Resources) != 6 {

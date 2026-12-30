@@ -11,6 +11,9 @@ func main() {
 		Manifest:    adapter.Manifest,
 		Handle:      adapter.Handle,
 		WriteAssets: iconassets.WriteJava,
-		UIFiles:     map[string][]byte{"create.html": adapter.CreationHTML},
+		UIFiles: map[string][]byte{
+			"create.html":  adapter.CreationHTML,
+			"players.html": adapter.PlayersHTML,
+		},
 	})
 }

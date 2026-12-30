@@ -44,8 +44,14 @@ func Manifest() sdk.Manifest {
 		NaviServerRange: ">=0.0.0", ProtocolMajor: sdk.ProtocolMajor, EntryPoint: entryPoint(),
 		Icon:                "assets/" + iconassets.Java,
 		PluginConfiguration: &sdk.Schema{Type: "object", Properties: map[string]sdk.Schema{"curseforgeKey": {Type: "string", Title: "CurseForge API key", Description: "Used to search and download CurseForge add-ons.", Secret: true}}},
-		UI:                  []sdk.UIContribution{{ID: "create-java", Title: "Minecraft Java", Scope: "create", TypeID: ID, Path: "create.html", Resources: iconassets.JavaLoaderResourcePaths(), Operations: []string{"create.options"}}},
-		Operations:          []sdk.OperationDescriptor{{Method: "create.options", Scope: "create", Permission: "admin"}},
+		UI: append(
+			[]sdk.UIContribution{{ID: "create-java", Title: "Minecraft Java", Scope: "create", TypeID: ID, Path: "create.html", Resources: iconassets.JavaLoaderResourcePaths(), Operations: []string{"create.options"}}},
+			playersUIContribution(),
+		),
+		Operations: append(
+			[]sdk.OperationDescriptor{{Method: "create.options", Scope: "create", Permission: "admin"}},
+			playersOperationDescriptors()...,
+		),
 		Platforms:           []sdk.Platform{{OS: "linux", Arch: "amd64"}, {OS: "linux", Arch: "arm64"}, {OS: "windows", Arch: "amd64"}, {OS: "windows", Arch: "arm64"}, {OS: "darwin", Arch: "amd64"}, {OS: "darwin", Arch: "arm64"}},
 		Types: []sdk.ServerType{{
 			ID: ID, Name: "Minecraft Java", IconFile: "server-icon.png", Capabilities: sdk.Capabilities{Console: true, Files: true, Backups: true, Players: true, Addons: true, Tunnels: true},
@@ -359,6 +365,8 @@ func handleServerMethod(ctx context.Context, method string, c sdk.ServerContext,
 		}, nil
 	case "metrics", "players":
 		return handleStatusMetrics(ctx, c.Port)
+	case "players.state", "players.whitelist.toggle", "players.whitelist.add", "players.whitelist.remove", "players.command", "players.pardon", "players.delete-data":
+		return handlePlayerMethod(ctx, method, c, cfg, raw)
 	default:
 		return nil, fmt.Errorf("unsupported method %q on %s/%s", method, runtime.GOOS, runtime.GOARCH)
 	}

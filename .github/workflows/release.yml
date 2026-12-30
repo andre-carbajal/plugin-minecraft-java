@@ -120,7 +120,7 @@ jobs:
               f.write('\n')
           PYTHON
 
-            cp "$stage/ui-$id/create.html" "$dir/create.html"
+            cp "$stage/ui-$id/"*.html "$dir/"
             cp -R "$stage/assets-$id/assets" "$dir/assets"
 
             archive="$out/${id}_${version}_${os}_${arch}.zip"
