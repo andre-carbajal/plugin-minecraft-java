@@ -111,6 +111,8 @@ func playersUIContribution() sdk.UIContribution {
 		Scope:                "server",
 		TypeID:               ID,
 		Path:                 "players.html",
+		Placement:            "after:console",
+		Icon:                 "users",
 		RequiresCapabilities: []string{"players"},
 		Operations: []string{
 			"players.state",

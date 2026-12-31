@@ -30,7 +30,7 @@ func TestPlayersManifestContributionAndHTML(t *testing.T) {
 	if playersUI == nil {
 		t.Fatal("missing players UI contribution")
 	}
-	if playersUI.Scope != "server" || playersUI.TypeID != ID || playersUI.Path != "players.html" {
+	if playersUI.Scope != "server" || playersUI.TypeID != ID || playersUI.Path != "players.html" || playersUI.Placement != "after:console" || playersUI.Icon != "users" {
 		t.Fatalf("unexpected players contribution: %+v", *playersUI)
 	}
 	if playersUI.Titles["en"] != "Players" || playersUI.Titles["es"] != "Jugadores" {

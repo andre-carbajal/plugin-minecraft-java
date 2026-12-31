@@ -524,6 +524,45 @@ func TestSettingsRPCOnlineModeParity(t *testing.T) {
 	}
 }
 
+func TestConfigurationApplyAndReadSyncServerProperties(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "server.properties"), []byte("gamemode=creative\nmax-players=45\nmotd=Custom\n"), 0600)
+	readVal, err := invoke(t, "configuration.read", sdk.ServerContext{Directory: dir, Version: "1.21.1", Port: 25565, Configuration: map[string]any{"loader": "vanilla", "ram": 2048}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	readMap := readVal.(map[string]any)
+	if readMap["gamemode"] != "creative" || readMap["max-players"] != 45 || readMap["motd"] != "Custom" {
+		t.Fatalf("unexpected configuration.read result: %+v", readMap)
+	}
+
+	applyCtx := sdk.ServerContext{
+		Directory: dir,
+		Version:   "1.21.1",
+		Port:      25566,
+		Configuration: map[string]any{
+			"loader":              "vanilla",
+			"ram":                 4096,
+			"gamemode":            "adventure",
+			"difficulty":          "hard",
+			"motd":                "Updated MOTD",
+			"online-mode":         false,
+			"max-players":         80,
+			"view-distance":       16,
+			"simulation-distance": 12,
+		},
+	}
+	if _, err := invoke(t, "configuration.apply", applyCtx); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := os.ReadFile(filepath.Join(dir, "server.properties"))
+	for _, want := range []string{"server-port=25566", "gamemode=adventure", "difficulty=hard", "motd=Updated MOTD", "online-mode=false", "max-players=80", "view-distance=16", "simulation-distance=12"} {
+		if !strings.Contains(string(out), want) {
+			t.Fatalf("missing %q in server.properties:\n%s", want, string(out))
+		}
+	}
+}
+
 func TestRestorePrepareKeepsArchivedRuntimeAndTargetPort(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "server.jar"), []byte("archived-runtime"), 0600)

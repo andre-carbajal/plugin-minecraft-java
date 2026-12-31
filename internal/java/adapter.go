@@ -38,6 +38,8 @@ const (
 	maxCachedAddonManagers = 64
 )
 
+func floatPtr(v float64) *float64 { return &v }
+
 func Manifest() sdk.Manifest {
 	return sdk.Manifest{
 		SchemaVersion: sdk.SchemaVersion, ID: ID, Name: "Minecraft Java", Version: PluginVersion,
@@ -52,11 +54,37 @@ func Manifest() sdk.Manifest {
 			[]sdk.OperationDescriptor{{Method: "create.options", Scope: "create", Permission: "admin"}},
 			playersOperationDescriptors()...,
 		),
-		Platforms:           []sdk.Platform{{OS: "linux", Arch: "amd64"}, {OS: "linux", Arch: "arm64"}, {OS: "windows", Arch: "amd64"}, {OS: "windows", Arch: "arm64"}, {OS: "darwin", Arch: "amd64"}, {OS: "darwin", Arch: "arm64"}},
+		Platforms: []sdk.Platform{{OS: "linux", Arch: "amd64"}, {OS: "linux", Arch: "arm64"}, {OS: "windows", Arch: "amd64"}, {OS: "windows", Arch: "arm64"}, {OS: "darwin", Arch: "amd64"}, {OS: "darwin", Arch: "arm64"}},
 		Types: []sdk.ServerType{{
 			ID: ID, Name: "Minecraft Java", IconFile: "server-icon.png", Capabilities: sdk.Capabilities{Console: true, Files: true, Backups: true, Players: true, Addons: true, Tunnels: true},
 			PortAllocations: []sdk.PortAllocation{{Name: "game", Protocol: "tcp", ConfigKey: "port", Primary: true}},
-			Configuration:   sdk.Schema{Type: "object", Properties: map[string]sdk.Schema{"loader": {Type: "string", Default: defaultLoader, Enum: []any{defaultLoader, "paper", "fabric", "forge", "neoforge", calciteLoader}}, "version": {Type: "string"}, "port": {Type: "integer", Default: 25565}, "ram": {Type: "integer", Default: 2048}, "javaVersion": {Type: "integer"}, "customArgs": {Type: "string"}, "buildVersion": {Type: "string"}, "loaderVersion": {Type: "string"}, "installerVersion": {Type: "string"}, "includeSnapshots": {Type: "boolean"}, "includeUnstable": {Type: "boolean"}}},
+			Configuration: sdk.Schema{Type: "object", Properties: map[string]sdk.Schema{
+				"loader":               {Type: "string", Default: defaultLoader, Enum: []any{defaultLoader, "paper", "fabric", "forge", "neoforge", calciteLoader}},
+				"version":              {Type: "string"},
+				"port":                 {Type: "integer", Default: 25565},
+				"ram":                  {Type: "integer", Title: "Memory (MiB)", Default: 2048, Minimum: floatPtr(server.MinServerRAMMB), Maximum: floatPtr(server.MaxServerRAMMB), Description: "Maximum JVM heap memory allocated to the server in MiB."},
+				"javaVersion":          {Type: "integer", Title: "Java Version", Default: 0, Description: "Override Java major version (0 selects the recommended version automatically)."},
+				"customArgs":           {Type: "string", Title: "Custom JVM Arguments", Default: "", Description: "Additional JVM flags passed before the server jar."},
+				"buildVersion":         {Type: "string"},
+				"loaderVersion":        {Type: "string"},
+				"installerVersion":     {Type: "string"},
+				"includeSnapshots":     {Type: "boolean"},
+				"includeUnstable":      {Type: "boolean"},
+				"gamemode":             {Type: "string", Title: "Game Mode", Default: "survival", Enum: []any{"survival", "creative", "adventure", "spectator"}, Description: "Default game mode assigned to players."},
+				"difficulty":           {Type: "string", Title: "Difficulty", Default: "easy", Enum: []any{"peaceful", "easy", "normal", "hard"}, Description: "World difficulty level."},
+				"motd":                 {Type: "string", Title: "MOTD", Default: "A Minecraft Server", Description: "Message displayed under the server name in the multiplayer list."},
+				"online-mode":          {Type: "boolean", Title: "Online Mode", Default: true, Description: "Verify player accounts against Mojang authentication servers."},
+				"spawn-protection":     {Type: "integer", Title: "Spawn Protection", Default: 16, Minimum: floatPtr(0), Maximum: floatPtr(256), Description: "Radius around world spawn protected from non-operators (0 disables)."},
+				"pvp":                  {Type: "boolean", Title: "PvP", Default: true, Description: "Allow player-versus-player combat."},
+				"allow-flight":         {Type: "boolean", Title: "Allow Flight", Default: false, Description: "Allow players to use flight in Survival mode via mods."},
+				"enable-command-block": {Type: "boolean", Title: "Enable Command Blocks", Default: false, Description: "Enable execution of command blocks in the world."},
+				"hardcore":             {Type: "boolean", Title: "Hardcore", Default: false, Description: "Set world to Hardcore difficulty and spectator mode on death."},
+				"white-list":           {Type: "boolean", Title: "Whitelist", Default: false, Description: "Only allow players listed in whitelist.json to join."},
+				"enforce-whitelist":    {Type: "boolean", Title: "Enforce Whitelist", Default: false, Description: "Kick non-whitelisted players immediately when whitelist reloads."},
+				"max-players":          {Type: "integer", Title: "Max Players", Default: 20, Minimum: floatPtr(1), Maximum: floatPtr(1000), Description: "Maximum number of concurrent players allowed to connect."},
+				"view-distance":        {Type: "integer", Title: "View Distance", Default: 10, Minimum: floatPtr(2), Maximum: floatPtr(32), Description: "World chunk radius sent to each player (2-32)."},
+				"simulation-distance":  {Type: "integer", Title: "Simulation Distance", Default: 10, Minimum: floatPtr(2), Maximum: floatPtr(32), Description: "Chunk radius around players actively ticked by the server (2-32)."},
+			}},
 		}},
 	}
 }
@@ -333,6 +361,8 @@ func handleServerMethod(ctx context.Context, method string, c sdk.ServerContext,
 		return server.ReadAdapterSettings(&domain.Server{ID: c.ServerID, Name: sdk.ConfigString(c.Configuration, "name", c.ServerID), RAM: cfg.RAM, CustomArgs: cfg.CustomArgs, Loader: cfg.Loader, Version: cfg.Version, JavaVersion: cfg.JavaVersion}, c.Directory)
 	case "settings.apply":
 		return nil, handleSettingsApply(c, raw)
+	case "configuration.read":
+		return handleConfigurationRead(c, cfg)
 	case "configuration.apply":
 		if err := applyProperties(c, cfg); err != nil {
 			return nil, err
@@ -729,6 +759,37 @@ func handleAddons(ctx context.Context, method string, c sdk.ServerContext, cfg j
 	}
 }
 
+func handleConfigurationRead(c sdk.ServerContext, cfg javaConfig) (map[string]any, error) {
+	settings, err := server.ReadAdapterSettings(&domain.Server{
+		ID:          c.ServerID,
+		Name:        sdk.ConfigString(c.Configuration, "name", c.ServerID),
+		RAM:         cfg.RAM,
+		CustomArgs:  cfg.CustomArgs,
+		Loader:      cfg.Loader,
+		Version:     cfg.Version,
+		JavaVersion: cfg.JavaVersion,
+	}, c.Directory)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"gamemode":             settings.Gamemode,
+		"difficulty":           settings.Difficulty,
+		"motd":                 settings.MOTD,
+		"online-mode":          settings.OnlineMode,
+		"spawn-protection":     settings.SpawnProtection,
+		"pvp":                  settings.PvP,
+		"allow-flight":         settings.AllowFlight,
+		"enable-command-block": settings.EnableCommandBlock,
+		"hardcore":             settings.Hardcore,
+		"white-list":           settings.WhiteList,
+		"enforce-whitelist":    settings.EnforceWhitelist,
+		"max-players":          settings.MaxPlayers,
+		"view-distance":        settings.ViewDistance,
+		"simulation-distance":  settings.SimulationDistance,
+	}, nil
+}
+
 func applyProperties(c sdk.ServerContext, cfg javaConfig) error {
 	if err := validate(c, cfg); err != nil {
 		return err
@@ -746,6 +807,28 @@ func applyProperties(c sdk.ServerContext, cfg javaConfig) error {
 	}
 	if _, ok := props.Get("enforce-whitelist"); !ok {
 		updates["enforce-whitelist"] = "false"
+	}
+	for _, key := range []string{"gamemode", "difficulty", "motd"} {
+		if raw, exists := c.Configuration[key]; exists {
+			if value, ok := raw.(string); ok {
+				if key != "motd" {
+					value = strings.ToLower(strings.TrimSpace(value))
+				}
+				updates[key] = value
+			}
+		}
+	}
+	for _, key := range []string{"online-mode", "pvp", "allow-flight", "enable-command-block", "hardcore", "white-list", "enforce-whitelist"} {
+		if raw, exists := c.Configuration[key]; exists {
+			if value, ok := raw.(bool); ok {
+				updates[key] = strconv.FormatBool(value)
+			}
+		}
+	}
+	for _, key := range []string{"spawn-protection", "max-players", "view-distance", "simulation-distance"} {
+		if _, exists := c.Configuration[key]; exists {
+			updates[key] = strconv.Itoa(sdk.ConfigInt(c.Configuration, key, 0))
+		}
 	}
 	props.SetMany(updates)
 	return props.WriteAtomic(path)
