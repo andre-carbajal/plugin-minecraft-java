@@ -62,8 +62,8 @@ func Manifest() sdk.Manifest {
 				"loader":               {Type: "string", Default: defaultLoader, Enum: []any{defaultLoader, "paper", "fabric", "forge", "neoforge", calciteLoader}},
 				"version":              {Type: "string"},
 				"port":                 {Type: "integer", Default: 25565},
-				"ram":                  {Type: "integer", Title: "Memory (MiB)", Default: 2048, Minimum: floatPtr(server.MinServerRAMMB), Maximum: floatPtr(server.MaxServerRAMMB), Description: "Maximum JVM heap memory allocated to the server in MiB."},
-				"javaVersion":          {Type: "integer", Title: "Java Version", Default: 0, Description: "Override Java major version (0 selects the recommended version automatically)."},
+				"ram":                  {Type: "integer", Title: "Memory (MiB)", Section: "performance", Default: 2048, Minimum: floatPtr(server.MinServerRAMMB), Maximum: floatPtr(server.MaxServerRAMMB), Description: "Maximum JVM heap memory allocated to the server in MiB."},
+				"javaVersion":          {Type: "integer", Title: "Java Version", Section: "performance", Default: 0, Enum: []any{0, 8, 17, 21, 25}, EnumLabels: map[string]string{"0": "Automatic", "8": "Java 8", "17": "Java 17", "21": "Java 21", "25": "Java 25"}, Description: "Select which managed Java runtime version to launch this server with."},
 				"customArgs":           {Type: "string", Title: "Custom JVM Arguments", Default: "", Description: "Additional JVM flags passed before the server jar."},
 				"buildVersion":         {Type: "string"},
 				"loaderVersion":        {Type: "string"},
@@ -81,9 +81,9 @@ func Manifest() sdk.Manifest {
 				"hardcore":             {Type: "boolean", Title: "Hardcore", Default: false, Description: "Set world to Hardcore difficulty and spectator mode on death."},
 				"white-list":           {Type: "boolean", Title: "Whitelist", Default: false, Description: "Only allow players listed in whitelist.json to join."},
 				"enforce-whitelist":    {Type: "boolean", Title: "Enforce Whitelist", Default: false, Description: "Kick non-whitelisted players immediately when whitelist reloads."},
-				"max-players":          {Type: "integer", Title: "Max Players", Default: 20, Minimum: floatPtr(1), Maximum: floatPtr(1000), Description: "Maximum number of concurrent players allowed to connect."},
-				"view-distance":        {Type: "integer", Title: "View Distance", Default: 10, Minimum: floatPtr(2), Maximum: floatPtr(32), Description: "World chunk radius sent to each player (2-32)."},
-				"simulation-distance":  {Type: "integer", Title: "Simulation Distance", Default: 10, Minimum: floatPtr(2), Maximum: floatPtr(32), Description: "Chunk radius around players actively ticked by the server (2-32)."},
+				"max-players":          {Type: "integer", Title: "Max Players", Section: "performance", Default: 20, Minimum: floatPtr(1), Maximum: floatPtr(1000), Description: "Maximum number of concurrent players allowed to connect."},
+				"view-distance":        {Type: "integer", Title: "View Distance", Section: "performance", Default: 10, Minimum: floatPtr(2), Maximum: floatPtr(32), Description: "World chunk radius sent to each player (2-32)."},
+				"simulation-distance":  {Type: "integer", Title: "Simulation Distance", Section: "performance", Default: 10, Minimum: floatPtr(2), Maximum: floatPtr(32), Description: "Chunk radius around players actively ticked by the server (2-32)."},
 			}},
 		}},
 	}
@@ -772,6 +772,18 @@ func handleConfigurationRead(c sdk.ServerContext, cfg javaConfig) (map[string]an
 	if err != nil {
 		return nil, err
 	}
+	javaOverride := map[string]any{"hidden": true}
+	if settings.RequiredJavaVersion > 0 {
+		javaOverride = map[string]any{
+			"enumLabels": map[string]string{
+				"0":  fmt.Sprintf("Automatic (Java %d)", settings.RequiredJavaVersion),
+				"8":  "Java 8",
+				"17": "Java 17",
+				"21": "Java 21",
+				"25": "Java 25",
+			},
+		}
+	}
 	return map[string]any{
 		"gamemode":             settings.Gamemode,
 		"difficulty":           settings.Difficulty,
@@ -787,6 +799,9 @@ func handleConfigurationRead(c sdk.ServerContext, cfg javaConfig) (map[string]an
 		"max-players":          settings.MaxPlayers,
 		"view-distance":        settings.ViewDistance,
 		"simulation-distance":  settings.SimulationDistance,
+		"_schemaOverrides": map[string]any{
+			"javaVersion": javaOverride,
+		},
 	}, nil
 }
 

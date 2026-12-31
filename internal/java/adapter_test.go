@@ -527,13 +527,28 @@ func TestSettingsRPCOnlineModeParity(t *testing.T) {
 func TestConfigurationApplyAndReadSyncServerProperties(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "server.properties"), []byte("gamemode=creative\nmax-players=45\nmotd=Custom\n"), 0600)
-	readVal, err := invoke(t, "configuration.read", sdk.ServerContext{Directory: dir, Version: "1.21.1", Port: 25565, Configuration: map[string]any{"loader": "vanilla", "ram": 2048}})
+	readVal, err := invoke(t, "configuration.read", sdk.ServerContext{Directory: dir, Version: "26.4.1", Port: 25565, Configuration: map[string]any{"loader": "vanilla", "ram": 2048}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	readMap := readVal.(map[string]any)
 	if readMap["gamemode"] != "creative" || readMap["max-players"] != 45 || readMap["motd"] != "Custom" {
 		t.Fatalf("unexpected configuration.read result: %+v", readMap)
+	}
+	overrides, _ := readMap["_schemaOverrides"].(map[string]any)
+	javaOverride, _ := overrides["javaVersion"].(map[string]any)
+	javaLabels, _ := javaOverride["enumLabels"].(map[string]string)
+	if javaLabels["0"] != "Automatic (Java 25)" {
+		t.Fatalf("expected Automatic (Java 25) label, got %+v", overrides)
+	}
+
+	calciteRead, err := invoke(t, "configuration.read", sdk.ServerContext{Directory: dir, Version: "26.4.1", Port: 25565, Configuration: map[string]any{"loader": "calcite", "ram": 2048}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	calciteOverrides, _ := calciteRead.(map[string]any)["_schemaOverrides"].(map[string]any)
+	if calciteJava, _ := calciteOverrides["javaVersion"].(map[string]any); calciteJava["hidden"] != true {
+		t.Fatalf("expected javaVersion hidden on calcite, got %+v", calciteOverrides)
 	}
 
 	applyCtx := sdk.ServerContext{
